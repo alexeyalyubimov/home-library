@@ -1,0 +1,52 @@
+{
+  "productName": "Home Library",
+  "version": "1.0.0",
+  "identifier": "su.lyubimov.homelibrary",
+  "build": {
+    "frontendDist": "../frontend",
+    "beforeBuildCommand": "node build-engine.mjs",
+    "beforeDevCommand": "node build-engine.mjs"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Home Library (hl)",
+        "width": 820,
+        "height": 670,
+        "minWidth": 360,
+        "minHeight": 360,
+        "zoomHotkeysEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": {
+      "engine/": "engine/"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/256x256.png",
+      "icons/icon.ico",
+      "icons/icon.icns"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE1RDMxNjI1Q0IxMjlCNjYKUldSbW14TExKUmJUcFd0Vk44a3FDQk9pMEgvR05nL0dHa0VBcE1ySGhTNDdSTmZ3ZTFBWXBGSmMK",
+      "endpoints": [
+        "https://github.com/alexeyalyubimov/home-library/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

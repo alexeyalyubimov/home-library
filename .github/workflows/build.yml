@@ -1,0 +1,74 @@
+name: Build Home Library
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft_release:
+        description: Build signed update artifacts and attach them to a draft release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundle: nsis
+          - os: ubuntu-24.04
+            bundle: deb,appimage
+          - os: macos-15
+            bundle: app
+          - os: macos-15-intel
+            bundle: app
+    permissions:
+      contents: write
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: npm ci
+      - run: node --check frontend/app.js
+      - run: python -m pip install -r backend/build-requirements.txt
+      - run: python -B tests/ocr_unavailable.py
+      - if: ${{ !inputs.draft_release }}
+        run: npm run tauri build -- --bundles ${{ matrix.bundle }}
+      - if: inputs.draft_release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Home Library v__VERSION__
+          releaseDraft: true
+          includeUpdaterJson: true
+          updaterJsonPreferAssetApi: true
+          args: --config src-tauri/tauri.release.json --bundles ${{ matrix.bundle }}
+      - shell: bash
+        run: |
+          helper=src-tauri/engine/hl-python/hl-python
+          if [[ "$RUNNER_OS" == Windows ]]; then helper+=.exe; fi
+          HL_TEST_HELPER="./$helper" python -B tests/ocr_unavailable.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: home-library-${{ matrix.os }}
+          path: src-tauri/target/release/bundle/
+          if-no-files-found: error

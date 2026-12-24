@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light dark;
+  font: 100%/1.5 system-ui, sans-serif;
+  color: CanvasText;
+  background: Canvas;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { padding: .5rem 1rem; border-bottom: 1px solid CanvasText; }
+main { padding: 1rem; max-width: 70rem; margin-inline: auto; }
+label { display: block; font-weight: 600; margin-block: .4rem; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.row input, .row select { flex: 1 1 12rem; }
+button, select, input, textarea {
+  font: inherit;
+  color: inherit;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 2rem;
+}
+select, textarea, input:not([type="checkbox"]) { background: Field; color: FieldText; }
+textarea, #entries { display: block; width: 100%; margin-bottom: .75rem; }
+textarea { resize: vertical; }
+button { padding: .25rem .65rem; }
+button:disabled, select:disabled { color: GrayText; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 3px solid Highlight;
+  outline-offset: 3px;
+}
+.check { display: flex; align-items: center; gap: .5rem; width: fit-content; }
+.check input { width: 1.2rem; height: 1.2rem; margin: 0; }
+#settings { max-width: 57rem; }
+#abbyy-help { margin-block: .25rem .5rem; }
+#review {
+  color: CanvasText;
+  background: Canvas;
+  width: min(58rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  border: 2px solid CanvasText;
+}
+#review::backdrop { background: rgb(0 0 0 / 55%); }
+h1, h2 { font-size: 1.25rem; margin-block: .25rem .5rem; }
+[role="status"], [role="alert"] { margin-block: .5rem; overflow-wrap: anywhere; }
+[role="alert"] { font-weight: 700; }
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -1,0 +1,13 @@
+node_modules/
+src-tauri/target/
+src-tauri/engine/
+backend/bin/
+backend/obj/
+__pycache__/
+*.sqlite3
+.dotnet/
+.rustup*/
+.cargo/
+.verify/
+artifacts/
+src-tauri/gen/schemas/

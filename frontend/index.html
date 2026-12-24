@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Home Library 1.0.0</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header id="menu-strip">
+    <button id="settings-toggle" type="button" aria-expanded="false" aria-controls="settings" aria-keyshortcuts="Alt">Настройки</button>
+    <section id="settings" aria-label="Настройки" hidden>
+      <label for="models">Локальная модель</label>
+      <div class="row"><select id="models"></select><button id="reconnect">Проверить Ollama</button></div>
+      <label for="library">Корневая папка библиотеки</label>
+      <div class="row"><input id="library" readonly><button id="choose-library">Изменить папку библиотеки…</button></div>
+      <label class="check"><input id="sounds" type="checkbox" checked> Звуки</label>
+      <label class="check"><input id="abbyy" type="checkbox" aria-describedby="abbyy-help"> Использовать ABBYY FineReader для OCR</label>
+      <p id="abbyy-help">Если ABBYY недоступна, программа использует текстовый слой PDF. Настройка применяется при следующем запуске анализа или переносе файла.</p>
+      <div class="row">
+        <button id="check-update">Проверить обновления…</button>
+        <button id="install-update" hidden>Установить обновление</button>
+      </div>
+      <p id="update-status" role="status"></p>
+    </section>
+  </header>
+  <main>
+    <h1 class="visually-hidden">Home Library</h1>
+    <label for="document">Файл или папка</label>
+    <div class="row">
+      <input id="document" readonly>
+      <button id="choose-file">Выбрать файл…</button>
+      <button id="choose-folder">Выбрать папку…</button>
+    </div>
+    <label for="tasks">Шаблон</label>
+    <select id="tasks">
+      <option>Классифицировать документ</option>
+      <option>Краткое содержание</option>
+      <option>Библиотечная карточка</option>
+      <option>Своё задание</option>
+    </select>
+    <label for="prompt">Задание (можно редактировать)</label>
+    <textarea id="prompt" rows="5"></textarea>
+    <div class="row">
+      <button id="run" disabled>Выполнить</button>
+      <button id="save" disabled>Сохранить результат…</button>
+      <button id="open-review">Решения по файлам…</button>
+    </div>
+    <label for="result">Результат</label>
+    <textarea id="result" rows="10" readonly></textarea>
+    <p id="status" role="status"></p>
+    <p id="error" role="alert"></p>
+  </main>
+  <dialog id="review" aria-labelledby="review-title">
+    <h1 id="review-title">Решения по файлам</h1>
+    <label for="categories">Категория рекомендаций</label>
+    <select id="categories" autofocus></select>
+    <label for="entries">Файлы для решения</label>
+    <select id="entries" size="7"></select>
+    <h2 id="entry-title"></h2>
+    <label for="details">Обоснование</label>
+    <textarea id="details" rows="5" readonly></textarea>
+    <div class="row">
+      <button id="move-library">Перенести в библиотеку</button>
+      <button id="move-trash">Перенести в корзину</button>
+      <button id="move-review">Оставить для ручной проверки</button>
+      <button id="close-review">Закрыть</button>
+    </div>
+    <p id="review-status" role="status"></p>
+    <p id="review-error" role="alert"></p>
+  </dialog>
+</body>
+</html>
