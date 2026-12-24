@@ -35,7 +35,8 @@ jobs:
       - run: npm ci
       - name: Install Python wheels
         timeout-minutes: 5
-        run: python -m pip install --only-binary=:all: --retries 2 --timeout 20 -r backend/build-requirements.txt
+        run: |
+          python -m pip install --only-binary=:all: --retries 2 --timeout 20 -r backend/build-requirements.txt
       - run: python -B tests/ocr_unavailable.py
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -53,3 +54,4 @@ jobs:
           lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-engine"
           lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-python/hl-python"
           HL_TEST_HELPER="./$app/Contents/Resources/engine/hl-python/hl-python" python -B tests/ocr_unavailable.py
+
