@@ -1,0 +1,47 @@
+name: Build macOS Intel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - name: Confirm Intel runner
+        run: |
+          test "$(uname -m)" = x86_64
+          python -c "import platform; assert platform.machine() == 'x86_64'"
+          test "$(node -p process.arch)" = x64
+      - run: npm ci
+      - name: Install Python wheels
+        timeout-minutes: 5
+        run: |
+          python -m pip install --only-binary=:all: --retries 2 --timeout 20 -r backend/build-requirements.txt
+      - run: python -B tests/ocr_unavailable.py
+      - run: npm run tauri build -- --target x86_64-apple-darwin --bundles app
+      - name: Verify the packaged executables
+        run: |
+          app='src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Home Library.app'
+          lipo -verify_arch x86_64 "$app/Contents/MacOS/home-library"
+          lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-engine"
+          lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-python/hl-python"
+          HL_TEST_HELPER="./$app/Contents/Resources/engine/hl-python/hl-python" python -B tests/ocr_unavailable.py
+
