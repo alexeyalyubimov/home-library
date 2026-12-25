@@ -69,7 +69,6 @@ jobs:
           releaseName: Home Library v__VERSION__
           releaseDraft: true
           includeUpdaterJson: true
-          updaterJsonPreferAssetApi: true
           args: --config src-tauri/tauri.release.json --bundles ${{ matrix.bundle }}
       - shell: bash
         run: |
@@ -81,10 +80,16 @@ jobs:
           fi
       - if: matrix.os == 'macos-15-intel'
         run: |
-          app='src-tauri/target/release/bundle/macos/Home Library.app'
-          lipo -verify_arch x86_64 "$app/Contents/MacOS/home-library"
-          lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-engine"
-          lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-python/hl-python"
+          archive="$(find src-tauri/target -type f -name '*.app.tar.gz' -print -quit)"
+          if [[ -n "$archive" ]]; then
+            python -B tests/macos_intel_archive.py "$archive"
+          else
+            app="$(find src-tauri/target -type d -name 'Home Library.app' -print -quit)"
+            test -n "$app"
+            lipo -verify_arch x86_64 "$app/Contents/MacOS/home-library"
+            lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-engine"
+            lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-python/hl-python"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: home-library-${{ matrix.os }}
