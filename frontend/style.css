@@ -6,7 +6,6 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
-header { padding: .5rem 1rem; border-bottom: 1px solid CanvasText; }
 main { padding: 1rem; max-width: 70rem; margin-inline: auto; }
 label { display: block; font-weight: 600; margin-block: .4rem; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
@@ -29,16 +28,19 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 .check { display: flex; align-items: center; gap: .5rem; width: fit-content; }
 .check input { width: 1.2rem; height: 1.2rem; margin: 0; }
-#settings { max-width: 57rem; }
+#model-group { margin: .5rem 0; min-inline-size: 0; }
+#models label { display: flex; align-items: center; gap: .5rem; }
+#models input { flex: none; width: 1.2rem; height: 1.2rem; min-height: 0; margin: 0; }
 #abbyy-help { margin-block: .25rem .5rem; }
-#review {
+dialog {
   color: CanvasText;
   background: Canvas;
   width: min(58rem, calc(100% - 1rem));
   max-height: calc(100% - 1rem);
   border: 2px solid CanvasText;
 }
-#review::backdrop { background: rgb(0 0 0 / 55%); }
+dialog::backdrop { background: rgb(0 0 0 / 55%); }
+[aria-disabled="true"] { color: GrayText; }
 h1, h2 { font-size: 1.25rem; margin-block: .25rem .5rem; }
 [role="status"], [role="alert"] { margin-block: .5rem; overflow-wrap: anywhere; }
 [role="alert"] { font-weight: 700; }

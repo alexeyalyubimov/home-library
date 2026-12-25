@@ -3,17 +3,40 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Home Library 1.0.0</title>
+  <title>Home Library 1.0.2</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header id="menu-strip">
-    <button id="settings-toggle" type="button" aria-expanded="false" aria-controls="settings" aria-keyshortcuts="Alt">Настройки</button>
-    <section id="settings" aria-label="Настройки" hidden>
-      <label for="models">Локальная модель</label>
-      <div class="row"><select id="models"></select><button id="reconnect">Проверить Ollama</button></div>
-      <label for="library">Корневая папка библиотеки</label>
+  <dialog id="settings" aria-labelledby="settings-title">
+      <h1 id="settings-title">Настройки</h1>
+      <fieldset id="model-group" aria-describedby="model-choice-help">
+        <legend>Локальная модель</legend>
+        <p id="model-choice-help">Выберите модель стрелками, затем нажмите Tab, чтобы перейти к подключению.</p>
+        <div id="models"><p>Модели ещё не загружены.</p></div>
+      </fieldset>
+      <div class="row">
+        <button id="activate-model">Проверить и подключить модель</button>
+        <button id="reconnect">Найти модели Ollama</button>
+      </div>
+      <p id="settings-ollama-status" role="status"></p>
+      <p id="settings-error" role="alert"></p>
+      <section aria-labelledby="model-download-title">
+        <h2 id="model-download-title">Загрузка и обновление модели</h2>
+        <button id="show-model-catalog">Показать модели из каталога Ollama</button>
+        <div id="model-catalog" hidden>
+          <label for="catalog-models">Рекомендуемые варианты Ollama</label>
+          <select id="catalog-models"></select>
+          <label for="model-tag">Тег модели из каталога</label>
+          <input id="model-tag" placeholder="qwen3:4b" spellcheck="false">
+          <div class="row">
+            <button id="diagnose-model">Оценить совместимость</button>
+            <button id="pull-model">Загрузить или обновить и подключить</button>
+          </div>
+          <p id="model-diagnosis" role="status"></p>
+        </div>
+      </section>
+      <label id="library-label" for="library">Корневая папка библиотеки</label>
       <div class="row"><input id="library" readonly><button id="choose-library">Изменить папку библиотеки…</button></div>
       <label class="check"><input id="sounds" type="checkbox" checked> Звуки</label>
       <label class="check"><input id="abbyy" type="checkbox" aria-describedby="abbyy-help"> Использовать ABBYY FineReader для OCR</label>
@@ -23,10 +46,19 @@
         <button id="install-update" hidden>Установить обновление</button>
       </div>
       <p id="update-status" role="status"></p>
-    </section>
-  </header>
+      <button id="close-settings" type="button">Закрыть настройки</button>
+  </dialog>
   <main>
     <h1 class="visually-hidden">Home Library</h1>
+    <section id="workspace-start" aria-labelledby="workspace-title" hidden>
+      <h2 id="workspace-title">Рабочая папка HL</h2>
+      <p>Создайте рабочую папку на выбранном диске или подключите сохранённую библиотеку. Для переноса из версии 1.0.0 закройте старый экземпляр HL.</p>
+      <div class="row">
+        <button id="create-workspace">Создать рабочую папку…</button>
+        <button id="attach-workspace">Подключить существующую рабочую папку…</button>
+        <button id="migrate-workspace">Перенести библиотеку версии 1.0.0…</button>
+      </div>
+    </section>
     <label for="document">Файл или папка</label>
     <div class="row">
       <input id="document" readonly>
@@ -47,13 +79,25 @@
       <button id="save" disabled>Сохранить результат…</button>
       <button id="open-review">Решения по файлам…</button>
     </div>
+    <label for="reprocess-scope">Повторная обработка</label>
+    <div class="row">
+      <select id="reprocess-scope">
+        <option value="all">Корзина и ручная проверка</option>
+        <option value="trash">Корзина</option>
+        <option value="review">Ручная проверка</option>
+      </select>
+      <button id="reprocess" disabled>Обработать повторно</button>
+    </div>
     <label for="result">Результат</label>
     <textarea id="result" rows="10" readonly></textarea>
     <p id="status" role="status"></p>
+    <p id="ollama-status" role="status"></p>
     <p id="error" role="alert"></p>
   </main>
   <dialog id="review" aria-labelledby="review-title">
     <h1 id="review-title">Решения по файлам</h1>
+    <label for="reports">Сохранённый отчёт</label>
+    <select id="reports"></select>
     <label for="categories">Категория рекомендаций</label>
     <select id="categories" autofocus></select>
     <label for="entries">Файлы для решения</label>
@@ -61,6 +105,10 @@
     <h2 id="entry-title"></h2>
     <label for="details">Обоснование</label>
     <textarea id="details" rows="5" readonly></textarea>
+    <div id="archive-destination" hidden>
+      <label for="archive-target">Папка для исходного архива</label>
+      <select id="archive-target"></select>
+    </div>
     <div class="row">
       <button id="move-library">Перенести в библиотеку</button>
       <button id="move-trash">Перенести в корзину</button>
@@ -69,6 +117,11 @@
     </div>
     <p id="review-status" role="status"></p>
     <p id="review-error" role="alert"></p>
+    <details id="report-details">
+      <summary>Текст отчёта и текущие решения</summary>
+      <label for="report-text">Текст отчёта</label>
+      <textarea id="report-text" rows="10" readonly></textarea>
+    </details>
   </dialog>
 </body>
 </html>

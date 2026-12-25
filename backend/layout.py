@@ -12,11 +12,10 @@ import sys
 import tempfile
 import uuid
 
-from platform_paths import DATA as HL, LIBRARY, NO_WINDOW, abbyy_executable
+from platform_paths import DATA as HL, INBOX, LIBRARY, NO_WINDOW, REPORTS, WORKSPACE, abbyy_executable
 
 ACTIVE = LIBRARY / "Действующая библиотека"
-TRASH = LIBRARY / "К удалению"
-REPORTS = HL / "reports"
+TRASH = LIBRARY / ("Корзина" if WORKSPACE else "К удалению")
 WORK = HL / "work"
 ZIP = os.environ.get("HL_7ZIP") or "7zz"
 ARCHIVES = {".rar", ".zip", ".7z"}
@@ -34,6 +33,14 @@ def within(path, root):
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError(f"Точка перенаправления: {part}")
     return path
+
+
+def store_path(path):
+    return Path(path).relative_to(LIBRARY).as_posix() if WORKSPACE else str(path)
+
+
+def load_path(path):
+    return within(LIBRARY / path, LIBRARY) if WORKSPACE else Path(path)
 
 
 def digest(path):
@@ -87,7 +94,10 @@ def read_reports(paths):
         body = within(report, REPORTS).read_text(encoding="utf-8-sig")
         sections = re.split(r"^=== (.+) ===\s*$", body, flags=re.MULTILINE)
         for name, card in zip(sections[1::2], sections[2::2]):
-            records[Path(name)] = card
+            try:
+                records.setdefault(load_path(name), card)
+            except (OSError, ValueError):
+                continue
     return records
 
 

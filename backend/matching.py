@@ -81,11 +81,13 @@ def inventory(db):
             path = Path(folder) / name
             try:
                 core.within(path, core.ACTIVE)
-                known = metadata.get(str(path).casefold())
+                if path.suffix.casefold() in core.ARCHIVES:
+                    continue
+                key = core.store_path(path)
+                known = metadata.get(key.casefold())
                 if (known and known[3] == "ocr") or re.search(r"\socr(?:\s+\d+)?$", path.stem, re.I):
                     continue
                 stat = path.stat()
-                key = str(path)
                 entry = cached.get(key)
                 if entry and entry[:2] == (stat.st_size, stat.st_mtime_ns):
                     checksum = entry[2]
@@ -109,7 +111,7 @@ def inventory(db):
                     match = re.fullmatch(r"(.+?) - (.+) \((\d{4})\)", base)
                     if match:
                         author, title, year = match.groups()
-                found.append(dict(path=key, folder=str(canonical), base=base, sha=checksum,
+                found.append(dict(path=str(path), folder=str(canonical), base=base, sha=checksum,
                                   fingerprint=signature, title=title or base, author=author, year=year,
                                   primary=base == path.stem))
             except (OSError, ValueError, UnicodeError):
@@ -169,6 +171,7 @@ def enrich(row, candidates):
                                           row.get("metadata", {}).get("status", ""), candidates)
     if ambiguous:
         row["category"] = "review"
+        row.pop("automatic", None)
         row["detail"] = "Текст похож на несколько работ. Связь требует ручной проверки."
         return
     if not match:
@@ -176,6 +179,10 @@ def enrich(row, candidates):
     row["link"] = {key: match[key] for key in ("path", "folder", "base", "sha")}
     row["link"]["role"] = role
     row["category"] = "library"
+    if row["sha"] == match["sha"]:
+        row["automatic"] = "library"
+    else:
+        row.pop("automatic", None)
     row["base"] = match["base"]
     row["title"] = match["title"]
     metadata = row.setdefault("metadata", {})

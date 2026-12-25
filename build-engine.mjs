@@ -19,7 +19,7 @@ build('dotnet', [
   process.env.HL_RID || (os + '-' + cpu), '-o', output,
 ]);
 for (const name of ['extract-pdf.py', 'extract-word.ps1', 'extract-rtf.py', 'extract-rtf.ps1',
-  'layout.py', 'matching.py', 'platform_paths.py', 'review.py', 'requirements.txt']) {
+  'layout.py', 'matching.py', 'platform_paths.py', 'review.py', 'workspace.py', 'requirements.txt']) {
   copyFileSync('backend/' + name, output + '/' + name);
 }
 
@@ -28,6 +28,7 @@ build(process.env.HL_BUILD_PYTHON || (platform === 'win32' ? 'python' : 'python3
   '-m', 'PyInstaller', '--noconfirm', '--onedir', '--name', 'hl-python',
   '--distpath', output, '--workpath', 'backend/obj/pyinstaller', '--specpath', 'backend/obj/pyinstaller',
   '--paths', 'backend', '--hidden-import', 'review',
+  '--hidden-import', 'workspace',
   '--hidden-import', 'platform_paths',
   ...(platform === 'win32' ? [] : ['--hidden-import', 'striprtf.striprtf']),
   '--hidden-import', 'pymupdf', '--copy-metadata', 'pymupdf',

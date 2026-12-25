@@ -48,6 +48,8 @@ jobs:
       - run: node --check frontend/app.js
       - run: python -m pip install -r backend/build-requirements.txt
       - run: python -B tests/ocr_unavailable.py
+      - if: runner.os == 'Windows'
+        run: python -B tests/windows_release.py
       - if: ${{ !inputs.draft_release }}
         run: npm run tauri build -- --bundles ${{ matrix.bundle }}
       - if: inputs.draft_release
@@ -67,6 +69,9 @@ jobs:
           helper=src-tauri/engine/hl-python/hl-python
           if [[ "$RUNNER_OS" == Windows ]]; then helper+=.exe; fi
           HL_TEST_HELPER="./$helper" python -B tests/ocr_unavailable.py
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            HL_TEST_HELPER="./$helper" python -B tests/windows_release.py
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: home-library-${{ matrix.os }}

@@ -1,6 +1,6 @@
 {
   "productName": "Home Library",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "identifier": "su.lyubimov.homelibrary",
   "build": {
     "frontendDist": "../frontend",
@@ -27,6 +27,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "windows": {
+      "nsis": {
+        "languages": ["Russian"],
+        "template": "windows/installer.nsi"
+      }
+    },
     "resources": {
       "engine/": "engine/"
     },

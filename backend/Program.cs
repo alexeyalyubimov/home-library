@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -10,9 +11,15 @@ internal sealed partial class HomeLibrary
 {
     private static string Library => Environment.GetEnvironmentVariable("HL_LIBRARY");
     private static string Data => Environment.GetEnvironmentVariable("HL_DATA");
+    private static bool Portable => Environment.GetEnvironmentVariable("HL_WORKSPACE") == "1";
+    private static string Inbox => Portable ? Path.Combine(Library, "К обработке") : Library;
+    private static string Reports => Portable ? Path.Combine(Library, "Отчёты") : Path.Combine(Data, "reports");
     private static string Settings => Path.Combine(Data, "config", "model.txt");
     private static string WordPowerShell => Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
     private string lastReport;
+    private sealed record ArchiveMembers(string sha, Dictionary<string, string> members, int unreadable);
+    private readonly Dictionary<string, ArchiveMembers> archiveMembers = new();
+    private readonly Dictionary<string, string> reportFiles = new();
     private readonly Status status = new Status();
 
     private sealed class Status
@@ -112,9 +119,10 @@ internal sealed partial class HomeLibrary
         return response.RootElement.Clone();
     }
 
-    private async Task Run(string path, string instruction, string model)
+    private async Task Run(string path, string instruction, string model, string reprocess = "")
     {
         if (string.IsNullOrWhiteSpace(instruction)) throw new InvalidOperationException("Введите задание.");
+        await CallReview("recover");
         status.Text = "Проверяю модель и готовлю запрос…";
         if (!(await EnsureOllama()).Contains(model))
             throw new InvalidOperationException("Модель " + model + " недоступна. Повторите проверку Ollama.");
@@ -123,18 +131,38 @@ internal sealed partial class HomeLibrary
         File.WriteAllText(Settings, model, Encoding.UTF8);
         string report = null;
         bool completed = true;
-        if (Directory.Exists(path))
+        if (reprocess.Length > 0)
         {
-            CheckPath(Path.Combine(path, ".probe"), Library);
+            string trash = Path.Combine(Library, Portable ? "Корзина" : "К удалению");
+            string review = Path.Combine(Library, Portable ? "Ручная проверка" : "На ручную проверку");
+            string[] roots = reprocess switch
+            {
+                "trash" => new[] { trash },
+                "review" => new[] { review },
+                "all" => new[] { trash, review },
+                _ => throw new InvalidOperationException("Неизвестный раздел повторной обработки."),
+            };
+            JsonElement current = await CallReview("companions");
+            var companions = new HashSet<string>(current.EnumerateArray().Select(value => value.GetString()),
+                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            path = Library;
+            completed = await RunBatch(path, instruction.Trim(), model, reprocessRoots: roots.Where(Directory.Exists),
+                companions: companions);
+            report = lastReport;
+        }
+        else if (Directory.Exists(path))
+        {
+            CheckPath(Path.Combine(path, ".probe"), Inbox);
             completed = await RunBatch(path, instruction.Trim(), model);
             report = lastReport;
         }
         else
         {
-            if (path.Length > 0) CheckPath(path, Library);
+            if (path.Length > 0) CheckPath(path, Inbox);
             status.Text = "Выполняется запрос к " + model + "…";
             try
             {
+                if (path.Length > 0) reportFiles[ReportPath(path)] = FileChecksum(path);
                 string answer = await Analyze(path, instruction.Trim(), model);
                 AppendLive(answer);
                 if (path.Length > 0) report = WriteSingleReport(path, answer);
@@ -153,12 +181,33 @@ internal sealed partial class HomeLibrary
                 completed = false;
             }
         }
-        Emit("finished", completed);
         if (report != null)
         {
-            Emit("status", "Готовлю рекомендации по файлам…");
-            Emit("review", await CallReview("prepare", path, report));
+            string input = report + ".files.json";
+            CheckPath(input, Reports);
+            File.WriteAllText(input, JsonSerializer.Serialize(reportFiles), Encoding.UTF8);
+            if (archiveMembers.Count > 0)
+            {
+                string manifest = report + ".members.json";
+                CheckPath(manifest, Reports);
+                File.WriteAllText(manifest, JsonSerializer.Serialize(archiveMembers), Encoding.UTF8);
+            }
+            Emit("status", "Применяю решения сортировки…");
+            JsonElement screen = await CallReview("prepare", path, report, reprocess.Length > 0 ? "reprocess" : "");
+            var items = screen.GetProperty("items").EnumerateArray().ToArray();
+            int failed = items.Count(item => item.GetProperty("failure").GetString().Length != 0);
+            int Count(string action) => items.Count(item => item.GetProperty("action").GetString() == action
+                && item.GetProperty("failure").GetString().Length == 0);
+            string summary = $"В библиотеке: {Count("library")}. В корзине: {Count("trash")}. " +
+                $"На ручной проверке: {Count("review")}. Ошибок переноса: {failed}.";
+            AppendLive(Environment.NewLine + summary + Environment.NewLine);
+            status.Text = summary;
+            string warning = screen.GetProperty("warning").GetString();
+            if (!string.IsNullOrEmpty(warning)) Emit("error", warning);
+            Emit("review", screen);
+            completed &= failed == 0;
         }
+        Emit("finished", completed);
     }
 
     private async Task Dispatch(JsonElement request)
@@ -174,23 +223,50 @@ internal sealed partial class HomeLibrary
                 string preferred = File.Exists(Settings) ? File.ReadAllText(Settings).Trim() : DefaultModel;
                 Emit("models", new { installed, preferred });
                 break;
+            case "model-catalog":
+                Emit("model-catalog", ModelCatalog);
+                break;
+            case "model-diagnose":
+                await DiagnoseModel(Arg("model"));
+                break;
+            case "model-test":
+                await TestModel(Arg("model"));
+                break;
+            case "model-pull":
+                await PullModel(Arg("model"));
+                Emit("model-installed", await GetModels());
+                await TestModel(Arg("model"));
+                break;
             case "run":
                 await Run(Arg("path"), Arg("instruction"), Arg("model"));
                 break;
+            case "reprocess":
+                string scope = Arg("scope");
+                if (!new[] { "all", "trash", "review" }.Contains(scope))
+                    throw new InvalidOperationException("Неизвестный раздел повторной обработки.");
+                await Run("", Arg("instruction"), Arg("model"), scope);
+                break;
             case "pick":
                 string path = Arg("path");
-                CheckPath(Directory.Exists(path) ? Path.Combine(path, ".probe") : path, Library);
+                CheckPath(Directory.Exists(path) ? Path.Combine(path, ".probe") : path, Inbox);
                 Emit("selected", path);
+                break;
+            case "workspace":
+                Emit("workspace", await CallReview("workspace", Arg("action"), Arg("previousLibrary"),
+                    Environment.GetEnvironmentVariable("HL_PREVIOUS_DATA") ?? "", Arg("preferences")));
                 break;
             case "latest":
                 Emit("review", await CallReview("latest"));
+                break;
+            case "report":
+                Emit("review", await CallReview("report", Arg("session")));
                 break;
             case "apply":
                 string action = Arg("action");
                 string session = Arg("session");
                 if (!new[] { "library", "trash", "review" }.Contains(action) || !Guid.TryParseExact(session, "N", out _))
                     throw new InvalidOperationException("Недопустимое решение.");
-                Emit("review", await CallReview("apply", session, Arg("item"), action));
+                Emit("review", await CallReview("apply", session, Arg("item"), action, Arg("target")));
                 break;
             case "save":
                 File.WriteAllText(Arg("path"), Arg("text"), Encoding.UTF8);
