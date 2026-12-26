@@ -43,9 +43,9 @@ jobs:
       - name: Verify the packaged executables
         run: |
           app='src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Home Library.app'
-          lipo -verify_arch x86_64 "$app/Contents/MacOS/home-library"
-          lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-engine"
-          lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-python/hl-python"
+          lipo "$app/Contents/MacOS/home-library" -verify_arch x86_64
+          lipo "$app/Contents/Resources/engine/hl-engine" -verify_arch x86_64
+          lipo "$app/Contents/Resources/engine/hl-python/hl-python" -verify_arch x86_64
           HL_TEST_HELPER="./$app/Contents/Resources/engine/hl-python/hl-python" python -B tests/ocr_unavailable.py
 
       - name: Save Intel application

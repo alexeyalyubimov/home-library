@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 engine = Path(sys.argv[1]).resolve()
@@ -76,7 +77,25 @@ try:
             history = json.loads(next((data / "work" / "task-history").glob("*.json")).read_text(encoding="utf-8"))
             assert history["done"] == 1 and history["left"] == 1 and history["inputTokens"] > 0, history
             assert history["books"]["count"] == 1 and history["state"] == "stopped", history
-    print("PASS: live pause, immediate move and empty-directory cleanup, stop, and recorded statistics")
+    with tempfile.TemporaryDirectory(prefix="hl-archive-job-", dir=os.environ.get("HL_TEST_TEMP")) as folder:
+        root = Path(folder).resolve()
+        inbox = root / "К обработке"
+        inbox.mkdir()
+        document = inbox / "document.txt"
+        document.write_text("Документ для сравнения с архивом.", encoding="utf-8")
+        with zipfile.ZipFile(inbox / "book.zip", "w") as archive:
+            archive.write(document, "files/document.txt")
+        env.update(HL_LIBRARY=str(root), HL_DATA=str(root / "Данные HL"))
+        request = dict(operation="run", path=str(inbox), instruction=instruction, model="fixture",
+                       job=uuid.uuid4().hex)
+        result = subprocess.run([engine], encoding="utf-8", input=json.dumps(request), capture_output=True,
+                                env=env, timeout=40)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        assert result.returncode == 0 and not any(event["kind"] == "error" for event in events), events
+        copies = list((root / "Действующая библиотека").rglob("*.txt"))
+        assert len(copies) == 1 and (copies[0].parent / "book.zip").is_file() and not list(inbox.iterdir())
+        assert not (root / "Данные HL" / "work" / "controls").exists()
+    print("PASS: live pause, immediate move and empty-directory cleanup, stop, recorded statistics, and normal completion with an archive")
 finally:
     server.shutdown()
     server.server_close()

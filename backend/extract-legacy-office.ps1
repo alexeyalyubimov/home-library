@@ -1,9 +1,10 @@
-param(
+﻿param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Output,
     [Parameter(Mandatory)][ValidateSet('.xls', '.ppt')][string]$Format
 )
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 $app = $null
 $document = $null
 $previousSecurity = $null

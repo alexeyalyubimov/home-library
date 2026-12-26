@@ -543,7 +543,7 @@ internal sealed partial class HomeLibrary
             {
                 PersistManifests(report);
                 SaveProgress(stopped ? "stopped" : reachedEnd ? "completed" : "interrupted");
-                File.Delete(JobCommandPath);
+                if (File.Exists(JobCommandPath)) File.Delete(JobCommandPath);
             }
         }
         foreach (string error in errors) writer.WriteLine("ОШИБКА ОБХОДА: " + error);
