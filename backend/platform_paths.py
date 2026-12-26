@@ -5,7 +5,7 @@ DATA = Path(os.environ["HL_DATA"])
 LIBRARY = Path(os.environ["HL_LIBRARY"])
 WORKSPACE = os.environ.get("HL_WORKSPACE") == "1"
 INBOX = LIBRARY / "К обработке" if WORKSPACE else LIBRARY
-REPORTS = LIBRARY / "Отчёты" if WORKSPACE else DATA / "reports"
+REPORTS = LIBRARY / "Отчёт" if WORKSPACE else DATA / "reports"
 NO_WINDOW = getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0)
 
 
@@ -19,3 +19,5 @@ def abbyy_executable():
             if path.is_file():
                 return path
     return None
+
+LEGACY_REPORTS = LIBRARY / "Отчёты" if WORKSPACE else REPORTS

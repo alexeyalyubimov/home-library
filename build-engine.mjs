@@ -18,7 +18,7 @@ build('dotnet', [
   'publish', 'backend/hl-engine.csproj', '-c', 'Release', '-r',
   process.env.HL_RID || (os + '-' + cpu), '-o', output,
 ]);
-for (const name of ['extract-pdf.py', 'extract-word.ps1', 'extract-rtf.py', 'extract-rtf.ps1',
+for (const name of ['extract-pdf.py', 'extract-word.ps1', 'extract-legacy-office.ps1', 'extract-rtf.py', 'extract-rtf.ps1',
   'layout.py', 'matching.py', 'platform_paths.py', 'review.py', 'workspace.py', 'requirements.txt']) {
   copyFileSync('backend/' + name, output + '/' + name);
 }

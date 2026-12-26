@@ -187,7 +187,7 @@ def enrich(row, candidates):
     row["title"] = match["title"]
     metadata = row.setdefault("metadata", {})
     for field in ("title", "author", "year"):
-        if match[field]:
+        if match[field] and (field != "author" or not metadata.get("author")):
             metadata[field] = match[field]
     row["detail"] = ("Точная копия по байтам." if row["sha"] == match["sha"] else
                      "Найден связанный текст: " + role + ".") + \

@@ -1,3 +1,15 @@
+let resultText = '';
+function resetResult() {
+  resultText = '';
+  document.getElementById('result').replaceChildren();
+}
+function appendResult(value, heading = false) {
+  resultText += heading ? value + '\n' : value;
+  const element = document.createElement(heading ? 'h3' : 'div');
+  element.textContent = value;
+  document.getElementById('result').append(element);
+}
+
 'use strict';
 
 const { invoke, Channel } = window.__TAURI__.core;
@@ -12,6 +24,7 @@ const templates = [
 const categoryKeys = ['', 'library', 'trash', 'review', 'done'];
 const categoryLabels = ['Все ожидающие', 'В библиотеку', 'Корзина', 'Ручная проверка', 'Выполнено'];
 const review = $('review');
+const catalog = $('author-catalog');
 const settings = $('settings');
 const actions = ['library', 'trash', 'review'];
 let busy = false;
@@ -82,7 +95,7 @@ function controls() {
   for (const id of ['choose-library', 'tasks', 'reprocess-scope', 'create-workspace', 'attach-workspace', 'migrate-workspace']) {
     $(id).disabled = busy;
   }
-  for (const id of ['choose-file', 'choose-folder', 'open-review']) {
+  for (const id of ['choose-file', 'choose-folder', 'open-review', 'open-catalog', 'open-reclassification', 'open-history']) {
     $(id).disabled = busy || !ready;
   }
   $('model-group').disabled = busy || initializing;
@@ -95,7 +108,7 @@ function controls() {
   $('prompt').readOnly = busy;
   $('run').disabled = busy || !ready || !activeModel || !$('document').value;
   $('reprocess').disabled = busy || !ready || !activeModel;
-  $('save').disabled = busy || !$('result').value;
+  $('save').disabled = busy || !resultText;
 }
 
 function status(text, immediate = true) {
@@ -142,7 +155,7 @@ function ollamaStatus(text) {
 }
 
 function showError(message) {
-  $(review.open ? 'review-error' : settings.open ? 'settings-error' : 'error').textContent = message;
+  $(review.open ? 'review-error' : catalog.open ? 'catalog-error' : settings.open ? 'settings-error' : 'error').textContent = message;
 }
 
 async function send(operation, fields = {}, receive = () => {}, reportError = showError,
@@ -194,7 +207,7 @@ async function task(work, opener = document.activeElement, restorePickerFocus = 
 function choose(mode) {
   let directory = $('library').value;
   if (workspace && ['file', 'folder'].includes(mode)) directory = workspace.inbox;
-  if (workspace && mode === 'save') directory = workspace.reports;
+  if (workspace && ['save', 'save-csv'].includes(mode)) directory = workspace.reports;
   return invoke('pick_path', { mode, directory });
 }
 
@@ -234,7 +247,7 @@ $('choose-library').addEventListener('click', () => task(async () => {
   $('library').value = folder;
   localStorage.setItem('library', folder);
   $('document').value = '';
-  $('result').value = '';
+  resetResult();
   void connect();
 }, $('choose-library'), true));
 
@@ -276,6 +289,7 @@ async function modelTask(trigger, operation, model, receive) {
     const ok = await send(operation, { model }, (kind, value) => {
       if ($('library').value !== library) return;
       if (kind === 'model-status') ollamaStatus(value);
+      if (kind === 'model-progress') modelProgress(value);
       receive(kind, value);
     }, message => {
       if ($('library').value === library) ollamaStatus(String(message));
@@ -360,14 +374,29 @@ function runAnalysis(operation, fields, trigger) {
       $('prompt').focus();
       return;
     }
-    $('result').value = '';
+    resetResult();
+    const job = Array.from(crypto.getRandomValues(new Uint8Array(16)), value =>
+      value.toString(16).padStart(2, '0')).join('');
+    currentJob = job;
+    $('job-panel').hidden = false;
+    $('job-progress').removeAttribute('value');
+    $('job-count').textContent = 'Подготовка задачи';
+    $('job-current').textContent = '';
+    $('job-tokens').textContent = '';
+    $('job-timing').textContent = '';
+    setJobState('running', false);
     beginSound();
     let finished = false;
     let nextReview;
     try {
-      await send(operation, { ...fields, instruction, model: activeModel }, (kind, value) => {
+      await send(operation, { ...fields, instruction, model: activeModel, job }, (kind, value) => {
+        if (kind === 'current-file') $('job-current').textContent = value;
+        if (kind === 'job-state') setJobState(value);
+        if (kind === 'task-progress') renderProgress(value);
+        if (kind === 'tokens') $('job-tokens').textContent = tokenSummary(value);
         if (kind === 'status') status(value, false);
-        if (kind === 'append') $('result').value += value;
+        if (kind === 'append') appendResult(value);
+        if (kind === 'file-heading') appendResult('В работе: ' + value, true);
         if (kind === 'review') nextReview = value;
         if (kind === 'finished') {
           endSound(value);
@@ -376,6 +405,8 @@ function runAnalysis(operation, fields, trigger) {
       });
       if (nextReview?.items.some(needsReview)) showReview(nextReview, opener);
     } finally {
+      currentJob = null;
+      setJobState('completed', false);
       if (!finished) endSound(false);
       if ($('error').textContent) status('');
     }
@@ -386,11 +417,62 @@ $('run').addEventListener('click', () => runAnalysis('run', { path: $('document'
 $('reprocess').addEventListener('click', () => runAnalysis('reprocess', { scope: $('reprocess-scope').value }, $('reprocess')));
 $('save').addEventListener('click', () => task(async () => {
   const path = await choose('save');
-  if (path) await send('save', { path, text: $('result').value }, (kind, value) => { if (kind === 'status') status(value); });
+  if (path) await send('save', { path, text: resultText }, (kind, value) => { if (kind === 'status') status(value); });
 }, $('save'), true));
 $('open-review').addEventListener('click', () => task(async opener => {
   await send('latest', {}, (kind, value) => { if (kind === 'review') showReview(value, opener); });
 }));
+
+function showCatalogFile() {
+  $('author-card-path').value = $('author-cards').value;
+  $('open-catalog-file').disabled = !$('author-cards').value;
+}
+
+let catalogCards = [];
+function renderCatalog() {
+  const words = $('catalog-query').value.toLocaleLowerCase('ru').trim().split(/\s+/);
+  const year = $('catalog-year').value;
+  const cards = catalogCards.filter(card => (!year || card.year === year) &&
+    words.every(word => (card.author + ' ' + card.title).toLocaleLowerCase('ru').includes(word)));
+  $('author-cards').replaceChildren(...cards.map(card => new Option(
+    [card.author, card.role, card.title, card.year].filter(Boolean).join(' · '), card.path)));
+  $('author-cards').selectedIndex = cards.length ? 0 : -1;
+  $('catalog-status').textContent = cards.length ? 'Найдено: ' + cards.length : 'Книги не найдены.';
+  showCatalogFile();
+}
+$('catalog-query').addEventListener('change', renderCatalog);
+$('catalog-query').addEventListener('search', renderCatalog);
+$('catalog-query').addEventListener('keydown', event => {
+  if (event.key === 'Enter') { renderCatalog(); $('author-cards').focus(); }
+});
+$('catalog-year').addEventListener('change', renderCatalog);
+
+$('open-catalog').addEventListener('click', () => task(async () => {
+  await send('catalog', {}, (kind, cards) => {
+    if (kind !== 'catalog') return;
+    catalogCards = cards;
+    const preferredYear = $('catalog-year').value;
+    $('catalog-year').replaceChildren(new Option('Все годы', ''), ...[...new Set(cards.map(card => card.year))]
+      .filter(Boolean).sort().reverse().map(year => new Option(year, year)));
+    $('catalog-year').value = preferredYear || '';
+    if ($('catalog-year').selectedIndex < 0) $('catalog-year').selectedIndex = 0;
+    $('catalog-error').textContent = '';
+    renderCatalog();
+    catalog.showModal();
+    $('catalog-query').focus();
+  });
+}));
+$('author-cards').addEventListener('change', showCatalogFile);
+$('open-catalog-file').addEventListener('click', async () => {
+  $('catalog-error').textContent = '';
+  try {
+    await send('catalog-open', { path: $('author-cards').value });
+  } catch (error) {
+    showError(String(error));
+  }
+});
+$('close-catalog').addEventListener('click', () => catalog.close());
+catalog.addEventListener('close', () => $('open-catalog').focus());
 
 function needsReview(item) {
   return Boolean(item.failure) || !item.done || item.action === 'review';
@@ -579,7 +661,7 @@ function useWorkspace(configuration) {
   workspace = configuration;
   $('library').value = configuration.root;
   $('document').value = '';
-  $('result').value = '';
+  resetResult();
   $('models').textContent = 'Модели ещё не загружены.';
   activeModel = '';
   resetDiagnosis();
@@ -728,11 +810,225 @@ function openFromMenu(mode) {
 }
 
 void listen('hl-menu-command', ({ payload }) => {
-  if (!review.open && !busy) menuCommands[payload]?.();
+  if (!review.open && !catalog.open && !busy) menuCommands[payload]?.();
 }).catch(error => showError('Не удалось подключить команды меню. ' + String(error)));
 
 controls();
 void libraryReady.then(() => {
   if (!workspaceSupported) void connect();
   else if (!lastModelList) ollamaStatus('Чтобы подключить модель, выберите «Настройки → Найти модели Ollama».');
+});
+
+const reclassificationDialog = $('reclassification');
+let reclassificationToken = '';
+let planRows = [];
+function showIdentity() {
+  const row = planRows[$('reclassification-rows').selectedIndex];
+  $('reclassification-identity').hidden = !row?.author;
+  $('reclassification-author').value = row?.author || '';
+}
+$('reclassification-rows').addEventListener('change', showIdentity);
+$('reclassification-confirm-author').addEventListener('click', () => task(async () => {
+  const row = planRows[$('reclassification-rows').selectedIndex];
+  if (!row?.author) return;
+  if (await send('reclassify-identity', { document: String(row.document), previous: row.author,
+    author: $('reclassification-author').value }, () => {}, error => {
+    $('reclassification-error').textContent = String(error);
+  })) {
+    reclassificationDialog.close();
+    setTimeout(() => $('open-reclassification').click(), 0);
+  }
+}));
+$('open-reclassification').addEventListener('click', () => task(async () => {
+  await send('reclassify-preview', {}, (kind, plan) => {
+    if (kind !== 'reclassification') return;
+    reclassificationToken = plan.token;
+    const transferable = plan.rows.filter(row => row.sha).length;
+    $('reclassification-rows').replaceChildren(...plan.rows.map(row => new Option(
+      [row.source, row.target, row.reason || row.note].filter(Boolean).join(' → '))));
+    $('reclassification-summary').textContent =
+      'Готово к переносу или добавлению в каталог: ' + transferable + '. Требуют проверки: ' + (plan.rows.length - transferable) + '.';
+    $('reclassification-error').textContent = '';
+    $('apply-reclassification').disabled = !transferable;
+    reclassificationDialog.showModal();
+    planRows = plan.rows;
+    if (planRows.length) $('reclassification-rows').selectedIndex = 0;
+    showIdentity();
+    $(plan.rows.length ? 'reclassification-rows' : 'close-reclassification').focus();
+  });
+}));
+$('apply-reclassification').addEventListener('click', () => task(async () => {
+  $('apply-reclassification').disabled = true;
+  await send('reclassify-apply', { token: reclassificationToken }, (kind, result) => {
+    if (kind !== 'reclassification-complete') return;
+    $('reclassification-summary').textContent =
+      'Обработано позиций по плану: ' + result.moved + '. Остались для проверки: ' + result.pending + '.';
+  }, error => { $('reclassification-error').textContent = String(error); });
+  $('close-reclassification').focus();
+}));
+$('close-reclassification').addEventListener('click', () => reclassificationDialog.close());
+reclassificationDialog.addEventListener('close', () => $('open-reclassification').focus());
+
+
+let currentJob = null;
+const jobLabels = {running: 'Обработка продолжается.', paused: 'Обработка приостановлена.',
+  stopped: 'Обработка остановлена.', completed: 'Обработка завершена.'};
+function setJobState(state, announce = true) {
+  $('job-pause').disabled = state !== 'running';
+  $('job-resume').disabled = state !== 'paused';
+  $('job-stop').disabled = !['running', 'paused'].includes(state);
+  if (announce && state !== 'completed') status(jobLabels[state]);
+}
+for (const command of ['pause', 'resume', 'stop']) {
+  $('job-' + command).addEventListener('click', async () => {
+    if (!currentJob) return;
+    try {
+      await send('job-control', { job: currentJob, command });
+      if (command === 'pause') status('Пауза запрошена. Завершается текущая операция.');
+      if (command === 'stop') status('Остановка запрошена. Завершается текущая операция.');
+    } catch (error) { showError(String(error)); }
+  });
+}
+$('job-read').addEventListener('click', () => status(
+  [$('job-count').textContent, $('job-current').textContent].filter(Boolean).join('. ')));
+const duration = ms => {
+  const seconds = Math.round(ms / 1000);
+  return [seconds >= 3600 && Math.floor(seconds / 3600) + ' ч', seconds >= 60 && Math.floor(seconds / 60) % 60 + ' мин',
+    seconds % 60 + ' с'].filter(Boolean).join(' ');
+};
+function tokenSummary(stats) {
+  return `Токены задачи: вход ${stats.inputTokens}, ответ ${stats.outputTokens}. Запросов: ${stats.requests}.` +
+    (stats.lastInput == null ? '' : ` Последний запрос: ${stats.lastInput} и ${stats.lastOutput}.`) +
+    (stats.tokenRate > 0 ? ` Генерация: ${stats.tokenRate.toFixed(1)} токенов/с.` : '');
+}
+function timeSummary(stats) {
+  const books = stats.books;
+  return `Активное время: ${duration(stats.activeMs)}. Паузы: ${duration(stats.pauseMs)}.` +
+    (books.count ? ` Книг в расчёте: ${books.count}. Минимум: ${duration(books.minMs)}. Среднее: ${duration(books.meanMs)}. Максимум: ${duration(books.maxMs)}.` : '');
+}
+function renderProgress(stats) {
+  const percent = stats.total ? Math.floor(100 * stats.done / stats.total) : 100;
+  $('job-progress').value = percent;
+  const estimate = stats.forecastSeconds == null ? '' :
+    ' Оценка до конца: ' + duration(stats.forecastSeconds * 1000) + '.';
+  $('job-count').textContent = `Обработано ${stats.done} из ${stats.total}. ${percent}%. Перенесено: ${stats.moved}. Ожидают решения: ${stats.pending}.` + estimate;
+  $('job-timing').textContent = timeSummary(stats);
+}
+
+let historyItems = [];
+function showHistoryItem() {
+  const item = historyItems[$('task-history-list').selectedIndex];
+  $('task-history-detail').textContent = item ?
+    `Модель: ${item.model}. Обработано: ${item.done} из ${item.total}. Перенесено: ${item.moved ?? 0}, ошибок анализа: ${item.failed}, ожидают решения: ${item.pending}. ` +
+    timeSummary(item) + ' ' + tokenSummary(item) + ' Форматы: ' +
+    Object.entries(item.queuedTypes || item.types).map(([type, value]) =>
+      `${type || 'без расширения'}: ${item.types[type]?.count || 0} из ${value.count}`).join(', ') : 'Запусков пока нет.';
+  $('task-history-export').disabled = !historyItems.length;
+}
+$('open-history').addEventListener('click', () => task(async () => {
+  await send('history', {}, (kind, items) => {
+    if (kind !== 'history') return;
+    historyItems = items;
+    $('task-history-list').replaceChildren(...items.map(item => new Option(
+      new Date(item.started).toLocaleString('ru') + ' · ' + item.folder + ' · ' +
+      (item.state === 'completed' ? 'Завершено' : item.state === 'stopped' ? 'Остановлено' : 'Прервано'))));
+    if (items.length) $('task-history-list').selectedIndex = 0;
+    showHistoryItem();
+    $('task-history').showModal();
+  });
+}));
+$('task-history-list').addEventListener('change', showHistoryItem);
+$('task-history-close').addEventListener('click', () => $('task-history').close());
+$('task-history').addEventListener('close', () => $('open-history').focus());
+$('task-history-export').addEventListener('click', async () => {
+  const path = await choose('save-csv');
+  if (!path) return;
+  const cell = value => '"' + String(value ?? '').replace(/^[=+@\-]/, match => "'" + match).replaceAll('"', '""') + '"';
+  const lines = [['Дата', 'Папка', 'Модель', 'Состояние', 'Всего', 'Обработано', 'Ошибки',
+    'Активное время (мс)', 'Паузы (мс)', 'Входные токены', 'Выходные токены', 'Форматы'],
+    ...historyItems.map(item => [item.started, item.folder, item.model, item.state, item.total, item.done,
+      item.failed, item.activeMs, item.pauseMs, item.inputTokens, item.outputTokens, JSON.stringify(item.types)])];
+  await send('save', { path, text: lines.map(line => line.map(cell).join(';')).join('\r\n') });
+});
+
+
+function modelProgress(value) {
+  $('model-transfer').hidden = false;
+  $('model-transfer-name').textContent = value.model + '. Размер загрузки: ' + value.size;
+  if (value.percent == null) $('model-transfer-progress').removeAttribute('value');
+  else $('model-transfer-progress').value = value.percent;
+  $('model-transfer-percent').textContent = value.percent == null ? '' : value.percent + '%';
+}
+async function hubAction(button, operation, fields, receive) {
+  if (managingModels || busy) return;
+  managingModels = true;
+  controls();
+  for (const id of ['hf-search', 'hf-files', 'hf-diagnose', 'hf-pull']) $(id).disabled = true;
+  $('settings-error').textContent = '';
+  try { return await send(operation, fields, receive, showError); }
+  catch (error) { showError(String(error)); }
+  finally {
+    managingModels = false;
+    controls();
+    hubControls();
+  }
+}
+let hubDiagnosed = '';
+function hubControls() {
+  $('hf-search').disabled = managingModels;
+  $('hf-files').disabled = managingModels || !$('hf-repositories').value;
+  $('hf-diagnose').disabled = managingModels || !$('hf-variants').value;
+  $('hf-pull').disabled = managingModels || !hubDiagnosed || hubDiagnosed !== $('hf-variants').value;
+}
+function clearHubDiagnosis() {
+  hubDiagnosed = '';
+  $('hf-suitability').textContent = '';
+  $('hf-diagnosis').textContent = '';
+  hubControls();
+}
+$('hf-search').addEventListener('click', event => {
+  $('hf-repositories').replaceChildren();
+  $('hf-variants').replaceChildren();
+  clearHubDiagnosis();
+  void hubAction(event.currentTarget, 'hf-search', { query: $('hf-query').value }, (kind, values) => {
+    if (kind !== 'hf-results') return;
+    $('hf-repositories').replaceChildren(...values.map(value => new Option(value, value)));
+    ollamaStatus(values.length ? 'Найдено моделей: ' + values.length : 'Совместимые варианты поиска не найдены.');
+  });
+});
+$('hf-repositories').addEventListener('change', () => {
+  $('hf-variants').replaceChildren();
+  clearHubDiagnosis();
+});
+$('hf-files').addEventListener('click', event => {
+  clearHubDiagnosis();
+  void hubAction(event.currentTarget, 'hf-files', { repository: $('hf-repositories').value }, (kind, values) => {
+    if (kind !== 'hf-variants') return;
+    $('hf-variants').replaceChildren(...values.map(value => new Option(value.name + ' · ' + value.size, value.model)));
+    ollamaStatus(values.length ? 'Доступно вариантов: ' + values.length : 'В этом репозитории нет одиночных файлов GGUF.');
+  });
+});
+$('hf-variants').addEventListener('change', clearHubDiagnosis);
+$('hf-diagnose').addEventListener('click', event => {
+  const model = $('hf-variants').value;
+  void hubAction(event.currentTarget, 'hf-diagnose', { model }, (kind, value) => {
+    if (kind === 'hf-suitability') $('hf-suitability').textContent = value;
+    if (kind === 'model-diagnosis') {
+      $('hf-diagnosis').textContent = value;
+      hubDiagnosed = model;
+      ollamaStatus('Оценка модели готова.');
+    }
+  });
+});
+$('hf-pull').addEventListener('click', async event => {
+  const model = $('hf-variants').value;
+  if (model !== hubDiagnosed || !window.confirm('Загрузить и проверить модель ' + model + '?')) return;
+  let benchmark;
+  await hubAction(event.currentTarget, 'hf-pull', { model }, (kind, value) => {
+    if (kind === 'model-progress') modelProgress(value);
+    if (kind === 'model-status') ollamaStatus(value);
+    if (kind === 'model-installed') setModels({ installed: value, preferred: activeModel });
+    if (kind === 'model-benchmark') benchmark = value;
+    if (kind === 'model-connected' && benchmark) activateModel(value, benchmark);
+  });
 });

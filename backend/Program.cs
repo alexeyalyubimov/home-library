@@ -13,11 +13,12 @@ internal sealed partial class HomeLibrary
     private static string Data => Environment.GetEnvironmentVariable("HL_DATA");
     private static bool Portable => Environment.GetEnvironmentVariable("HL_WORKSPACE") == "1";
     private static string Inbox => Portable ? Path.Combine(Library, "К обработке") : Library;
-    private static string Reports => Portable ? Path.Combine(Library, "Отчёты") : Path.Combine(Data, "reports");
+    private static string Reports => Portable ? Path.Combine(Library, "Отчёт") : Path.Combine(Data, "reports");
     private static string Settings => Path.Combine(Data, "config", "model.txt");
     private static string WordPowerShell => Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-    private string lastReport;
     private sealed record ArchiveMembers(string sha, Dictionary<string, string> members, int unreadable);
+    private Dictionary<string, Dictionary<string, string[]>> historicalCards = new();
+    private readonly Dictionary<string, string> documentCards = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ArchiveMembers> archiveMembers = new();
     private readonly Dictionary<string, string> reportFiles = new();
     private readonly Status status = new Status();
@@ -123,14 +124,16 @@ internal sealed partial class HomeLibrary
     {
         if (string.IsNullOrWhiteSpace(instruction)) throw new InvalidOperationException("Введите задание.");
         await CallReview("recover");
+        if (instruction.Trim() == templates[0] || instruction.Trim() == templates[2])
+            historicalCards = (await CallReview("historical-conflicts"))
+                .Deserialize<Dictionary<string, Dictionary<string, string[]>>>();
         status.Text = "Проверяю модель и готовлю запрос…";
         if (!(await EnsureOllama()).Contains(model))
             throw new InvalidOperationException("Модель " + model + " недоступна. Повторите проверку Ollama.");
         CheckPath(Settings, Data);
         Directory.CreateDirectory(Path.GetDirectoryName(Settings));
         File.WriteAllText(Settings, model, Encoding.UTF8);
-        string report = null;
-        bool completed = true;
+        bool completed;
         if (reprocess.Length > 0)
         {
             string trash = Path.Combine(Library, Portable ? "Корзина" : "К удалению");
@@ -145,68 +148,25 @@ internal sealed partial class HomeLibrary
             JsonElement current = await CallReview("companions");
             var companions = new HashSet<string>(current.EnumerateArray().Select(value => value.GetString()),
                 OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            path = Library;
-            completed = await RunBatch(path, instruction.Trim(), model, reprocessRoots: roots.Where(Directory.Exists),
+            completed = await RunBatch(Library, instruction.Trim(), model, reprocessRoots: roots.Where(Directory.Exists),
                 companions: companions);
-            report = lastReport;
         }
         else if (Directory.Exists(path))
         {
             CheckPath(Path.Combine(path, ".probe"), Inbox);
             completed = await RunBatch(path, instruction.Trim(), model);
-            report = lastReport;
+        }
+        else if (path.Length > 0)
+        {
+            CheckPath(path, Inbox);
+            completed = await RunBatch(Path.GetDirectoryName(path), instruction.Trim(), model, new[] { path });
         }
         else
         {
-            if (path.Length > 0) CheckPath(path, Inbox);
-            status.Text = "Выполняется запрос к " + model + "…";
-            try
-            {
-                if (path.Length > 0) reportFiles[ReportPath(path)] = FileChecksum(path);
-                string answer = await Analyze(path, instruction.Trim(), model);
-                AppendLive(answer);
-                if (path.Length > 0) report = WriteSingleReport(path, answer);
-                status.Text = "Готово.";
-            }
-            catch (OcrUnavailable missing)
-            {
-                AppendLive(missing.Message);
-                status.Text = missing.Message;
-                report = WriteSingleReport(path, missing.Message);
-            }
-            catch (Exception error) when (File.Exists(path))
-            {
-                Emit("error", error.Message);
-                report = WriteSingleReport(path, "ОШИБКА: " + error.Message);
-                completed = false;
-            }
+            AppendLive(await Analyze("", instruction.Trim(), model));
+            completed = true;
         }
-        if (report != null)
-        {
-            string input = report + ".files.json";
-            CheckPath(input, Reports);
-            File.WriteAllText(input, JsonSerializer.Serialize(reportFiles), Encoding.UTF8);
-            if (archiveMembers.Count > 0)
-            {
-                string manifest = report + ".members.json";
-                CheckPath(manifest, Reports);
-                File.WriteAllText(manifest, JsonSerializer.Serialize(archiveMembers), Encoding.UTF8);
-            }
-            Emit("status", "Применяю решения сортировки…");
-            JsonElement screen = await CallReview("prepare", path, report, reprocess.Length > 0 ? "reprocess" : "");
-            var items = screen.GetProperty("items").EnumerateArray().ToArray();
-            int failed = items.Count(item => item.GetProperty("failure").GetString().Length != 0);
-            int Count(string action) => items.Count(item => item.GetProperty("action").GetString() == action
-                && item.GetProperty("failure").GetString().Length == 0);
-            string summary = $"В библиотеке: {Count("library")}. В корзине: {Count("trash")}. " +
-                $"На ручной проверке: {Count("review")}. Ошибок переноса: {failed}.";
-            AppendLive(Environment.NewLine + summary + Environment.NewLine);
-            status.Text = summary;
-            string warning = screen.GetProperty("warning").GetString();
-            if (!string.IsNullOrEmpty(warning)) Emit("error", warning);
-            Emit("review", screen);
-            completed &= failed == 0;
-        }
+        completed = await FinishBatch(completed);
         Emit("finished", completed);
     }
 
@@ -233,18 +193,37 @@ internal sealed partial class HomeLibrary
                 await TestModel(Arg("model"));
                 break;
             case "model-pull":
-                await PullModel(Arg("model"));
-                Emit("model-installed", await GetModels());
-                await TestModel(Arg("model"));
+                await PullAndConnect(Arg("model"));
+                break;
+            case "hf-search":
+                await SearchHuggingFace(Arg("query"));
+                break;
+            case "hf-files":
+                await HuggingFaceFiles(Arg("repository"));
+                break;
+            case "hf-diagnose":
+                await DiagnoseHuggingFace(Arg("model"));
+                break;
+            case "hf-pull":
+                await PullAndConnect(Arg("model"), await HuggingFaceSize(Arg("model")));
                 break;
             case "run":
+                SetJob(Arg("job").Length > 0 ? Arg("job") : Guid.NewGuid().ToString("N"));
                 await Run(Arg("path"), Arg("instruction"), Arg("model"));
                 break;
             case "reprocess":
                 string scope = Arg("scope");
                 if (!new[] { "all", "trash", "review" }.Contains(scope))
                     throw new InvalidOperationException("Неизвестный раздел повторной обработки.");
+                SetJob(Arg("job").Length > 0 ? Arg("job") : Guid.NewGuid().ToString("N"));
                 await Run("", Arg("instruction"), Arg("model"), scope);
+                break;
+            case "job-control":
+                SetJob(Arg("job"));
+                SetJobCommand(Arg("command"));
+                break;
+            case "history":
+                Emit("history", ReadTaskHistory());
                 break;
             case "pick":
                 string path = Arg("path");
@@ -260,6 +239,26 @@ internal sealed partial class HomeLibrary
                 break;
             case "report":
                 Emit("review", await CallReview("report", Arg("session")));
+                break;
+            case "reclassify-preview":
+                Emit("reclassification", await CallReview("reclassify-preview"));
+                break;
+            case "reclassify-identity":
+                Emit("identity-updated", await CallReview("reclassify-identity", Arg("document"), Arg("previous"), Arg("author")));
+                break;
+            case "reclassify-apply":
+                Emit("reclassification-complete", await CallReview("reclassify-apply", Arg("token")));
+                break;
+            case "catalog":
+                Emit("catalog", await CallReview("catalog"));
+                break;
+            case "catalog-open":
+                string itemPath = (await CallReview("catalog-path", Arg("path"))).GetString();
+                if (!new[] { ".doc", ".docx", ".rtf", ".pdf", ".odt", ".txt", ".md", ".epub", ".fb2",
+                    ".docm", ".dotx", ".dotm", ".csv", ".xlsx", ".xlsm", ".ods", ".odp", ".pptx", ".pptm",
+                    ".html", ".htm", ".xml", ".tsv", ".markdown", ".rst" }.Contains(Path.GetExtension(itemPath).ToLowerInvariant()))
+                    throw new InvalidOperationException("Откройте файл этого формата из проводника по пути в карточке.");
+                using (Process.Start(new ProcessStartInfo(itemPath) { UseShellExecute = true })) { }
                 break;
             case "apply":
                 string action = Arg("action");

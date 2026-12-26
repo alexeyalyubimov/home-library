@@ -104,7 +104,11 @@ internal sealed partial class HomeLibrary
 
     private static async Task DiagnoseModel(string model)
     {
-        long? download = await DownloadSize(model);
+        await DiagnoseSize(await DownloadSize(model));
+    }
+
+    private static async Task DiagnoseSize(long? download)
+    {
         var (storage, free) = ModelStorage();
         long? ram = AvailableMemory();
         long? video = await AvailableVideoMemory();
@@ -125,9 +129,11 @@ internal sealed partial class HomeLibrary
             $"Свободная видеопамять: {Size(video)}. Оценка памяти при контексте {ModelContext}: {Size(estimated)}. {advice}");
     }
 
-    private async Task PullModel(string model)
+    private async Task<string> PullModel(string model, long? size = null)
     {
-        OfficialTag(model);
+        if (model.StartsWith("hf.co/", StringComparison.Ordinal)) HuggingFaceReference(model);
+        else OfficialTag(model);
+        Emit("model-progress", new { model, size = Size(size), percent = (int?)null });
         string executable = FindOllama() ?? throw new InvalidOperationException("Установите Ollama для Windows, затем повторите загрузку.");
         await EnsureOllama();
         var start = StartInfo(executable, "pull", model);
@@ -148,7 +154,9 @@ internal sealed partial class HomeLibrary
                 long now = Environment.TickCount64;
                 if (stage != lastStage && (now - lastUpdate >= 1800 || !match.Success))
                 {
-                    Emit("model-status", stage);
+                    if (match.Success && int.TryParse(match.Groups[1].Value, out int percent))
+                        Emit("model-progress", new { model, size = Size(size), percent = Math.Clamp(percent, 0, 100) });
+                    else Emit("model-status", stage);
                     lastStage = stage;
                     lastUpdate = now;
                 }
@@ -162,8 +170,11 @@ internal sealed partial class HomeLibrary
         string details = await error;
         if (process.ExitCode != 0)
             throw new InvalidOperationException("Ollama не загрузила модель. " + details);
-        if (!(await GetModels()).Contains(model))
+        string installed = (await GetModels()).FirstOrDefault(name => name.Equals(model, StringComparison.OrdinalIgnoreCase));
+        if (installed == null)
             throw new InvalidOperationException("Загрузка завершилась, но модель ещё не появилась в списке Ollama.");
+        Emit("model-progress", new { model = installed, size = Size(size), percent = 100 });
+        return installed;
     }
 
     private async Task<(double seconds, double rate, bool formatted)> BenchmarkRequest(string model, string text)

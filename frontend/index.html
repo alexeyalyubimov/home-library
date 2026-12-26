@@ -24,6 +24,27 @@
       <section aria-labelledby="model-download-title">
         <h2 id="model-download-title">Загрузка и обновление модели</h2>
         <button id="show-model-catalog">Показать модели из каталога Ollama</button>
+        <details id="hf-models">
+          <summary>Модели Hugging Face</summary>
+          <label for="hf-query">Название текстовой модели</label>
+          <input id="hf-query" type="search">
+          <button id="hf-search">Найти модели</button>
+          <label for="hf-repositories">Репозитории GGUF</label>
+          <select id="hf-repositories"></select>
+          <button id="hf-files" disabled>Показать варианты</button>
+          <label for="hf-variants">Вариант и размер</label>
+          <select id="hf-variants"></select>
+          <button id="hf-diagnose" disabled>Проверить пригодность</button>
+          <p id="hf-suitability"></p>
+          <p id="hf-diagnosis"></p>
+          <button id="hf-pull" disabled>Загрузить и подключить</button>
+        </details>
+        <div id="model-transfer" hidden>
+          <p id="model-transfer-name"></p>
+          <label for="model-transfer-progress">Прогресс загрузки модели</label>
+          <progress id="model-transfer-progress" max="100"></progress>
+          <span id="model-transfer-percent"></span>
+        </div>
         <div id="model-catalog" hidden>
           <label for="catalog-models">Рекомендуемые варианты Ollama</label>
           <select id="catalog-models"></select>
@@ -77,7 +98,10 @@
     <div class="row">
       <button id="run" disabled>Выполнить</button>
       <button id="save" disabled>Сохранить результат…</button>
+      <button id="open-history">История обработки…</button>
       <button id="open-review">Решения по файлам…</button>
+      <button id="open-reclassification">План переклассификации библиотеки…</button>
+      <button id="open-catalog">Каталог авторов…</button>
     </div>
     <label for="reprocess-scope">Повторная обработка</label>
     <div class="row">
@@ -88,12 +112,44 @@
       </select>
       <button id="reprocess" disabled>Обработать повторно</button>
     </div>
-    <label for="result">Результат</label>
-    <textarea id="result" rows="10" readonly></textarea>
+    <h2 id="result-label">Результат</h2>
+    <section id="result" aria-labelledby="result-label" tabindex="0"></section>
+    <section id="job-panel" hidden aria-labelledby="job-title">
+      <h2 id="job-title">Ход обработки</h2>
+      <label for="job-progress">Прогресс всей задачи</label>
+      <progress id="job-progress" max="100"></progress>
+      <p id="job-count"></p>
+      <p id="job-current"></p>
+      <div class="row">
+        <button id="job-pause">Пауза</button>
+        <button id="job-resume" disabled>Продолжить</button>
+        <button id="job-stop">Остановить</button>
+        <button id="job-read">Прочитать прогресс</button>
+      </div>
+      <details>
+        <summary>Статистика задачи</summary>
+        <p id="job-tokens"></p>
+        <p id="job-timing"></p>
+      </details>
+    </section>
     <p id="status" role="status"></p>
     <p id="ollama-status" role="status"></p>
     <p id="error" role="alert"></p>
   </main>
+  <dialog id="reclassification" aria-labelledby="reclassification-title">
+    <h1 id="reclassification-title">План переклассификации библиотеки</h1>
+    <p id="reclassification-summary" role="status"></p>
+    <label for="reclassification-rows">Исходные и новые папки</label>
+    <select id="reclassification-rows" size="8"></select>
+    <div id="reclassification-identity" hidden>
+      <label for="reclassification-author">Подтверждённое полное имя автора и соавторы</label>
+      <input id="reclassification-author">
+      <button id="reclassification-confirm-author">Сохранить сведения об авторстве</button>
+    </div>
+    <p id="reclassification-error" role="alert"></p>
+    <button id="apply-reclassification">Подтвердить перенос по плану</button>
+    <button id="close-reclassification">Закрыть</button>
+  </dialog>
   <dialog id="review" aria-labelledby="review-title">
     <h1 id="review-title">Решения по файлам</h1>
     <label for="reports">Сохранённый отчёт</label>
@@ -122,6 +178,31 @@
       <label for="report-text">Текст отчёта</label>
       <textarea id="report-text" rows="10" readonly></textarea>
     </details>
+  </dialog>
+  <dialog id="task-history" aria-labelledby="task-history-title">
+    <h1 id="task-history-title">История обработки</h1>
+    <label for="task-history-list">Запуски</label>
+    <select id="task-history-list" size="6"></select>
+    <p id="task-history-detail"></p>
+    <button id="task-history-export">Выгрузить CSV…</button>
+    <button id="task-history-close">Закрыть</button>
+  </dialog>
+  <dialog id="author-catalog" aria-labelledby="author-catalog-title">
+    <h1 id="author-catalog-title">Каталог</h1>
+    <label for="catalog-query">Название книги или автор</label>
+    <input id="catalog-query" type="search">
+    <label for="catalog-year">Год издания</label>
+    <select id="catalog-year"></select>
+    <label for="author-cards">Карточки</label>
+    <select id="author-cards" size="8"></select>
+    <label for="author-card-path">Путь к файлу</label>
+    <input id="author-card-path" readonly>
+    <div class="row">
+      <button id="open-catalog-file">Открыть файл</button>
+      <button id="close-catalog">Закрыть</button>
+    </div>
+    <p id="catalog-status" role="status"></p>
+    <p id="catalog-error" role="alert"></p>
   </dialog>
 </body>
 </html>

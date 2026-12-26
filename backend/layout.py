@@ -12,7 +12,7 @@ import sys
 import tempfile
 import uuid
 
-from platform_paths import DATA as HL, INBOX, LIBRARY, NO_WINDOW, REPORTS, WORKSPACE, abbyy_executable
+from platform_paths import DATA as HL, INBOX, LIBRARY, NO_WINDOW, LEGACY_REPORTS, REPORTS, WORKSPACE, abbyy_executable
 
 ACTIVE = LIBRARY / "Действующая библиотека"
 TRASH = LIBRARY / ("Корзина" if WORKSPACE else "К удалению")
@@ -88,10 +88,17 @@ def archive_hashes(archive):
     return files
 
 
+def report_path(path):
+    try:
+        return within(path, REPORTS)
+    except ValueError:
+        return within(path, LEGACY_REPORTS)
+
+
 def read_reports(paths):
     records = {}
     for report in paths:
-        body = within(report, REPORTS).read_text(encoding="utf-8-sig")
+        body = report_path(report).read_text(encoding="utf-8-sig")
         sections = re.split(r"^=== (.+) ===\s*$", body, flags=re.MULTILINE)
         for name, card in zip(sections[1::2], sections[2::2]):
             try:
@@ -106,9 +113,10 @@ def field(card, name):
     return match.group(1).strip() if match else ""
 
 
-def base_name(card):
+def base_name(card, require_year=True):
     title, author, year = (field(card, key) for key in ("Название", "Автор", "Год"))
-    if not title or not author or not re.fullmatch(r"\d{4}", year) or any(
+    year = year if re.fullmatch(r"\d{4}", year) else ""
+    if not title or not author or (require_year and not year) or any(
         item.casefold() in {"не указано", "неизвестно", "неясно"} for item in (title, author)
     ):
         raise ValueError("Не хватает подтверждённого имени, названия или года")
@@ -125,7 +133,8 @@ def base_name(card):
     surname = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", surname)
     if not title or not surname:
         raise ValueError("Недопустимые метаданные имени")
-    return f"{surname} - {title[:120].rstrip(' .')} ({year})"
+    base = f"{surname} - {title[:120].rstrip(' .')}"
+    return base + (f" ({year})" if year else "")
 
 
 PATH_BUDGET = 240
@@ -423,7 +432,7 @@ def main():
     if sys.argv[1] == "plan":
         print(save_preview(make_plan(Path(sys.argv[2]), [Path(value) for value in sys.argv[3:]])))
     elif sys.argv[1] == "recover":
-        original = within(sys.argv[2], REPORTS)
+        original = report_path(sys.argv[2])
         print(save_preview(recovery_plan(json.loads(original.read_text(encoding="utf-8")))))
     elif sys.argv[1] == "ocr":
         prepare_ocr(Path(sys.argv[2]))

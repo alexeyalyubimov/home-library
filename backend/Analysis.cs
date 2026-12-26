@@ -140,6 +140,7 @@ internal sealed partial class HomeLibrary
 
         string[] packages = { ".docm", ".dotx", ".dotm", ".odt", ".ods", ".odp", ".xlsx", ".xlsm", ".pptx", ".pptm", ".epub" };
         if (packages.Contains(extension)) return ReadPackage(path, extension);
+        if (extension is ".xls" or ".ppt") return ReadLegacyOffice(path, extension);
 
         string[] textFormats = { ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".ini", ".rst", ".tex",
             ".html", ".htm", ".xml", ".fb2", ".json", ".yaml", ".yml", ".srt", ".vtt" };
@@ -172,6 +173,52 @@ internal sealed partial class HomeLibrary
             }
         }
     }
+    private static string ReadLegacyOffice(string path, string extension)
+    {
+        string converter = FindTool("soffice") ?? (OperatingSystem.IsWindows()
+            ? new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 }
+                .Select(folder => Path.Combine(Environment.GetFolderPath(folder), "LibreOffice", "program", "soffice.exe"))
+                .FirstOrDefault(File.Exists)
+            : Existing("/Applications/LibreOffice.app/Contents/MacOS/soffice"));
+        bool office = converter == null && OperatingSystem.IsWindows() && File.Exists(WordPowerShell);
+        if (converter == null && !office)
+            throw new InvalidOperationException("Для чтения " + extension.ToUpperInvariant() + " установите LibreOffice.");
+        string work = Path.Combine(Data, "work", "office-" + Guid.NewGuid().ToString("N"));
+        CheckPath(work, Data);
+        Directory.CreateDirectory(work);
+        string targetExtension = extension == ".xls" ? "xlsx" : "pptx";
+        try
+        {
+            string input = Path.Combine(work, "input" + extension);
+            File.Copy(path, input);
+            string converted = Path.Combine(work, "input." + targetExtension);
+            string profile = new Uri(Path.Combine(work, "profile")).AbsoluteUri;
+            var conversion = office
+                ? StartInfo(WordPowerShell, "-NoProfile", "-NonInteractive", "-Sta", "-ExecutionPolicy", "Bypass",
+                    "-File", Script("extract-legacy-office.ps1"), input, converted, extension)
+                : StartInfo(converter, "-env:UserInstallation=" + profile, "--headless", "--norestore",
+                    "--convert-to", targetExtension, "--outdir", work, input);
+            using var process = Process.Start(conversion);
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(90000))
+            {
+                process.Kill(true);
+                process.WaitForExit();
+                throw new InvalidOperationException("Преобразование офисного файла превысило время ожидания.");
+            }
+            if (process.ExitCode != 0 || !File.Exists(converted))
+                throw new InvalidOperationException("Не удалось прочитать файл. Проверьте наличие офисного приложения, целостность файла и пароль. " +
+                    stderr.GetAwaiter().GetResult().Trim());
+            _ = stdout.GetAwaiter().GetResult();
+            return ReadPackage(converted, "." + targetExtension);
+        }
+        finally
+        {
+            try { Directory.Delete(work, true); } catch (IOException) { }
+        }
+    }
+
     private static string ExtractExternal(string path, string format)
     {
         string hlRoot = Data;
@@ -222,12 +269,56 @@ internal sealed partial class HomeLibrary
         }
     }
 
+    private static XDocument ReadPackageXml(ZipArchiveEntry entry)
+    {
+        if (entry.Length > 12000000) throw new InvalidOperationException("Слишком большой раздел: " + entry.Name);
+        using var stream = entry.Open();
+        using var reader = System.Xml.XmlReader.Create(stream, new System.Xml.XmlReaderSettings
+            { DtdProcessing = System.Xml.DtdProcessing.Ignore, XmlResolver = null, MaxCharactersInDocument = 12000000 });
+        return XDocument.Load(reader);
+    }
+
+    private static Dictionary<string, (int order, string name)> PackageOrder(ZipArchive zip, bool spreadsheet)
+    {
+        string part = spreadsheet ? "xl/workbook.xml" : "ppt/presentation.xml";
+        string directory = spreadsheet ? "xl/" : "ppt/";
+        var manifest = zip.GetEntry(part);
+        var links = zip.GetEntry(directory + "_rels/" + Path.GetFileName(part) + ".rels");
+        var order = new Dictionary<string, (int order, string name)>(StringComparer.Ordinal);
+        if (manifest == null || links == null) return order;
+        var targets = new Dictionary<string, string>(StringComparer.Ordinal);
+        var origin = new Uri("https://package.invalid/" + part);
+        foreach (var link in ReadPackageXml(links).Descendants().Where(node => node.Name.LocalName == "Relationship"))
+        {
+            string key = (string)link.Attribute("Id"), target = (string)link.Attribute("Target");
+            if (key == null || target == null || (string)link.Attribute("TargetMode") == "External") continue;
+            if (Uri.TryCreate(origin, target, out var resolved) && resolved.Host == origin.Host)
+                targets[key] = Uri.UnescapeDataString(resolved.AbsolutePath.TrimStart('/'));
+        }
+        foreach (var item in ReadPackageXml(manifest).Descendants().Where(node =>
+                     node.Name.LocalName == (spreadsheet ? "sheet" : "sldId")))
+        {
+            string id = item.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName == "id" &&
+                attribute.Name.NamespaceName.EndsWith("/relationships", StringComparison.Ordinal))?.Value;
+            if (id != null && targets.TryGetValue(id, out string target))
+                order.TryAdd(target, (order.Count, (string)item.Attribute("name")));
+        }
+        return order;
+    }
+
     private static string ReadPackage(string path, string extension)
     {
         using (var zip = ZipFile.OpenRead(path))
         {
             var output = new StringBuilder();
             bool spreadsheet = extension == ".xlsx" || extension == ".xlsm";
+            bool presentation = extension is ".pptx" or ".pptm";
+            var order = spreadsheet || presentation ? PackageOrder(zip, spreadsheet) : new();
+            int PartNumber(string name)
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(name, @"(\d+)\.xml$");
+                return match.Success && int.TryParse(match.Groups[1].Value, out int number) ? number : int.MaxValue;
+            }
             var shared = new List<string>();
             foreach (var entry in zip.Entries.Where(item =>
                 item.FullName == "word/document.xml" || item.FullName == "content.xml" ||
@@ -235,41 +326,41 @@ internal sealed partial class HomeLibrary
                 (spreadsheet && (item.FullName == "xl/sharedStrings.xml" ||
                     (item.FullName.StartsWith("xl/worksheets/sheet", StringComparison.Ordinal) && item.FullName.EndsWith(".xml")))) ||
                 (extension == ".epub" && (item.FullName.EndsWith(".xhtml") || item.FullName.EndsWith(".html"))))
-                .OrderBy(item => item.FullName, StringComparer.Ordinal))
+                .OrderBy(item => item.FullName == "xl/sharedStrings.xml" ? -1 :
+                    order.TryGetValue(item.FullName, out var position) ? position.order : int.MaxValue)
+                .ThenBy(item => PartNumber(item.Name))
+                .ThenBy(item => item.FullName, StringComparer.Ordinal))
             {
-                if (entry.Length > 12000000) throw new InvalidOperationException("Слишком большой раздел: " + entry.Name);
-                using (var stream = entry.Open())
-                using (var reader = System.Xml.XmlReader.Create(stream, new System.Xml.XmlReaderSettings
-                    { DtdProcessing = System.Xml.DtdProcessing.Ignore, XmlResolver = null, MaxCharactersInDocument = 12000000 }))
+                var xml = ReadPackageXml(entry);
+                if (entry.FullName == "xl/sharedStrings.xml")
                 {
-                    var xml = XDocument.Load(reader);
-                    if (entry.FullName == "xl/sharedStrings.xml")
+                    shared.AddRange(xml.Descendants().Where(e => e.Name.LocalName == "si").Select(e => e.Value));
+                    continue;
+                }
+                if (spreadsheet)
+                {
+                    output.AppendLine("Лист: " + (order.TryGetValue(entry.FullName, out var sheet) ? sheet.name : entry.Name));
+                    foreach (var row in xml.Descendants().Where(e => e.Name.LocalName == "row"))
                     {
-                        shared.AddRange(xml.Descendants().Where(e => e.Name.LocalName == "si").Select(e => e.Value));
-                        continue;
-                    }
-                    if (spreadsheet)
-                    {
-                        foreach (var row in xml.Descendants().Where(e => e.Name.LocalName == "row"))
+                        var cells = row.Elements().Select(cell =>
                         {
-                            var cells = row.Elements().Select(cell =>
-                            {
-                                int index;
-                                return (string)cell.Attribute("t") == "s" && int.TryParse(cell.Value, out index)
-                                    && index >= 0 && index < shared.Count ? shared[index] : cell.Value;
-                            });
-                            output.AppendLine(string.Join("\t", cells));
-                        }
+                            int index;
+                            return (string)cell.Attribute("t") == "s" && int.TryParse(cell.Value, out index)
+                                && index >= 0 && index < shared.Count ? shared[index] :
+                                cell.Elements().FirstOrDefault(element => element.Name.LocalName is "v" or "is")?.Value ?? "";
+                        });
+                        output.AppendLine(string.Join("\t", cells));
                     }
-                    else
+                }
+                else
+                {
+                    if (presentation) output.AppendLine("Слайд " + (order.TryGetValue(entry.FullName, out var slide) ? slide.order + 1 : PartNumber(entry.Name)));
+                    var paragraphs = xml.Descendants().Where(e => e.Name.LocalName == "p" || e.Name.LocalName == "h");
+                    foreach (var paragraph in paragraphs)
                     {
-                        var paragraphs = xml.Descendants().Where(e => e.Name.LocalName == "p" || e.Name.LocalName == "h");
-                        foreach (var paragraph in paragraphs)
-                        {
-                            output.AppendLine(paragraph.Value);
-                        }
-                        if (!paragraphs.Any() && xml.Root != null) output.AppendLine(xml.Root.Value);
+                        output.AppendLine(paragraph.Value);
                     }
+                    if (!paragraphs.Any() && xml.Root != null) output.AppendLine(xml.Root.Value);
                 }
             }
             return output.ToString();
@@ -319,99 +410,165 @@ internal sealed partial class HomeLibrary
         }
     }
 
+    private static bool IsArchive(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".rar" or ".zip" or ".7z";
+
     private async Task<bool> RunBatch(string folder, string instruction, string model, IEnumerable<string> selected = null,
         IEnumerable<string> reprocessRoots = null, HashSet<string> companions = null)
     {
-        string reports = Reports;
-        string report = Path.Combine(reports, "batch-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" +
-            Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
-        CheckPath(report, reports);
-        Directory.CreateDirectory(reports);
-        lastReport = report;
+        using var writer = OpenReport(out string report);
+        batchToken = Guid.NewGuid().ToString("N");
+        var started = DateTimeOffset.Now;
+        jobClock.Start();
         var errors = new List<string>();
-        int passed = 0;
-        int failed = 0;
-        int skipped = 0;
-        int copies = 0;
+        int passed = 0, failed = 0, skipped = 0, copies = 0;
         var seen = new Dictionary<string, string>(StringComparer.Ordinal);
-        using (var writer = new StreamWriter(new FileStream(report, FileMode.CreateNew), Encoding.UTF8))
+        var checkpoints = job != null && reprocessRoots == null && selected == null
+            ? (await CallReview("batch-checkpoints", model, instruction)).Deserialize<Dictionary<string, string>>()
+            : new Dictionary<string, string>();
+        writer.AutoFlush = true;
+        writer.WriteLine("Папка: " + ReportPath(folder));
+        writer.WriteLine("Модель: " + model);
+        writer.WriteLine("Задание: " + instruction);
+        AppendLive(ReportNotice(report) + Environment.NewLine);
+        Emit("job-state", "running");
+        IEnumerable<string> files = reprocessRoots == null
+            ? selected ?? BatchFiles(folder, errors)
+            : reprocessRoots.SelectMany(root => BatchFiles(root, errors, true)).Where(path => !companions.Contains(path));
+        var queue = files.OrderBy(IsArchive).ToArray();
+        string Type(string path) => Path.GetExtension(path).ToLowerInvariant();
+        var remaining = queue.GroupBy(Type).ToDictionary(group => group.Key, group => group.Count());
+        foreach (var group in queue.GroupBy(Type))
         {
-            writer.AutoFlush = true;
-            writer.WriteLine("Папка: " + ReportPath(folder));
-            writer.WriteLine("Модель: " + model);
-            writer.WriteLine("Задание: " + instruction);
-            AppendLive("Отчёт пишется в " + report + Environment.NewLine);
-            IEnumerable<string> files = reprocessRoots == null
-                ? selected ?? BatchFiles(folder, errors)
-                : reprocessRoots.SelectMany(root => BatchFiles(root, errors, true)).Where(path => !companions.Contains(path));
-            foreach (string file in files)
+            long bytes = 0;
+            foreach (string file in group)
             {
-                status.Text = "Файл " + (passed + failed + copies + skipped + 1) + ": " + Path.GetFileName(file);
-                AppendLive("В работе: " + file + Environment.NewLine);
-                await Task.Yield();
-                writer.WriteLine();
-                writer.WriteLine("=== " + ReportPath(file) + " ===");
+                try { bytes += new FileInfo(file).Length; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            queuedTypes[group.Key] = (group.Count(), bytes);
+        }
+        bool reachedEnd = false;
+        void SaveProgress(string state) => SaveTask(folder, report, model, started, state, queue.Length,
+            passed, failed, skipped, copies, remaining);
+        SaveProgress("running");
+        try
+        {
+            foreach (string file in queue)
+            {
+                await Checkpoint();
+                long start = jobClock.ElapsedMilliseconds - pauseMs;
+                string name = Path.GetFileName(file);
+                Emit("current-file", name);
+                Emit("file-heading", name);
+                string sha = null;
+                long bytes = 0;
+                string answer;
+                bool measuredBook = false;
+                bool previousDecision = false;
                 try
                 {
                     CheckPath(file, folder);
                     CheckPath(file, Library);
-                    string key;
-                    using (var algorithm = System.Security.Cryptography.SHA256.Create())
-                    using (var stream = File.OpenRead(file))
+                    bytes = new FileInfo(file).Length;
+                    sha = FileChecksum(file);
+                    string key = (IsArchive(file) ? "archive:" : "document:") + sha;
+                    if (checkpoints.TryGetValue(ReportPath(file), out string saved) && saved == sha)
                     {
-                        string checksum = Convert.ToHexString(algorithm.ComputeHash(stream)).ToLowerInvariant();
-                        reportFiles[ReportPath(file)] = checksum;
-                        key = Path.GetExtension(file).ToLowerInvariant() + checksum;
+                        answer = "Ранее обработан. Решение ожидает подтверждения в предыдущем отчёте.";
+                        skipped++;
+                        previousDecision = true;
                     }
-                    string previous;
-                    if (seen.TryGetValue(key, out previous))
+                    else if (seen.TryGetValue(key, out string previous))
                     {
                         if (archiveMembers.TryGetValue(ReportPath(previous), out var members))
                             archiveMembers[ReportPath(file)] = members;
-                        string duplicate = "Точная копия: " + ReportPath(previous);
-                        writer.WriteLine(duplicate);
-                        AppendLive(duplicate + Environment.NewLine + Environment.NewLine);
+                        answer = IsArchive(file) ? "Точная копия: " + ReportPath(previous) : documentCards[sha];
                         copies++;
-                        continue;
                     }
-                    string answer = await Analyze(file, instruction, model);
-                    if (answer.IndexOf("ОШИБКА:", StringComparison.Ordinal) < 0) seen[key] = file;
-                    writer.WriteLine(answer);
-                    passed++;
-                    AppendLive(answer + Environment.NewLine + Environment.NewLine);
+                    else
+                    {
+                        answer = bytes == 0 ? "" : await Analyze(file, instruction, model);
+                        measuredBook = !IsArchive(file);
+                        if (!answer.Contains("ОШИБКА:", StringComparison.Ordinal))
+                        {
+                            seen[key] = file;
+                            if (!IsArchive(file)) documentCards[sha] = answer;
+                        }
+                        passed++;
+                    }
                 }
-                catch (OcrUnavailable error)
+                catch (JobStopped) { throw; }
+                catch (OcrUnavailable error) { skipped++; answer = error.Message; }
+                catch (Exception error) { failed++; answer = "ОШИБКА: " + error.Message; }
+                writer.WriteLine();
+                writer.WriteLine("=== " + ReportPath(file) + " ===");
+                writer.WriteLine(answer);
+                AppendLive(answer + Environment.NewLine + Environment.NewLine);
+                if (sha != null && !previousDecision)
                 {
-                    writer.WriteLine(error.Message);
-                    AppendLive(error.Message + Environment.NewLine);
-                    skipped++;
+                    reportFiles[ReportPath(file)] = sha;
+                    if (job != null)
+                    {
+                        if (IsArchive(file)) PersistManifests(report);
+                        long sort = Environment.TickCount64;
+                        try { await ApplyBatchItem(folder, report, file, sha, answer, model, instruction); }
+                        catch (Exception error)
+                        {
+                            transferErrors++;
+                            writer.WriteLine("Ошибка сохранения решения: " + error.Message);
+                            Emit("status", "Ошибка сохранения решения для " + name);
+                        }
+                        sortingMs += Environment.TickCount64 - sort;
+                    }
                 }
-                catch (Exception error)
-                {
-                    writer.WriteLine("ОШИБКА: " + error.Message);
-                    failed++;
-                    AppendLive("ОШИБКА: " + error.Message + Environment.NewLine + Environment.NewLine);
-                }
+                long elapsed = jobClock.ElapsedMilliseconds - pauseMs - start;
+                string extension = Type(file);
+                var previousType = fileTypes.GetValueOrDefault(extension);
+                fileTypes[extension] = (previousType.count + 1, previousType.bytes + bytes, previousType.milliseconds + elapsed);
+                remaining[extension]--;
+                if (measuredBook && System.Text.RegularExpressions.Regex.IsMatch(answer,
+                    @"^Вид: .*?(книг|пособи|монограф|учебник|роман|сборник)",
+                    System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    books.Add(elapsed);
+                SaveProgress("running");
             }
-            foreach (string error in errors) writer.WriteLine("ОШИБКА ОБХОДА: " + error);
-            failed += errors.Count;
-            string summary = "Готово: " + passed + ", точных копий: " + copies + ", без текста: " + skipped + ", с ошибками: " + failed + ". Полный отчёт: " + report;
-            writer.WriteLine("Готово: " + passed + ", точных копий: " + copies + ", без текста: " + skipped +
-                ", с ошибками: " + failed + ". Полный отчёт: " + ReportPath(report));
-            AppendLive(summary);
-            status.Text = "Готово: " + passed + ", без текста: " + skipped + ", с ошибками: " + failed + ".";
-            return failed == 0;
+            reachedEnd = true;
         }
+        catch (JobStopped) { stopped = true; }
+        finally
+        {
+            if (job != null)
+            {
+                PersistManifests(report);
+                SaveProgress(stopped ? "stopped" : reachedEnd ? "completed" : "interrupted");
+                File.Delete(JobCommandPath);
+            }
+        }
+        foreach (string error in errors) writer.WriteLine("ОШИБКА ОБХОДА: " + error);
+        string summary = (stopped ? "Остановлено. " : "") + "Готово: " + passed + ", точных копий: " + copies +
+            ", без текста: " + skipped + ", с ошибками: " + (failed + errors.Count) + ". " + ReportNotice(report);
+        writer.WriteLine(summary);
+        AppendLive(summary);
+        status.Text = summary;
+        return failed + errors.Count == 0;
     }
 
-    private string WriteSingleReport(string path, string card)
+    private static string ReportNotice(string report) =>
+        "Отчёт " + Path.GetFileName(report) + " в папке «" + Path.GetFileName(Reports) + "»";
+
+    private static StreamWriter OpenReport(out string report)
     {
-        string reports = Reports;
-        string report = Path.Combine(reports, "single-" + Guid.NewGuid().ToString("N") + ".txt");
-        CheckPath(report, reports);
-        Directory.CreateDirectory(reports);
-        File.WriteAllText(report, "=== " + ReportPath(path) + " ===" + Environment.NewLine + card, Encoding.UTF8);
-        return report;
+        Directory.CreateDirectory(Reports);
+        var stamp = DateTime.Now;
+        while (true)
+        {
+            report = Path.Combine(Reports, stamp.ToString("yyyy-MM-dd-HH-mm", System.Globalization.CultureInfo.InvariantCulture) + ".txt");
+            CheckPath(report, Reports);
+            try { return new StreamWriter(new FileStream(report, FileMode.CreateNew), Encoding.UTF8); }
+            catch (IOException) when (File.Exists(report)) { stamp = stamp.AddMinutes(1); }
+        }
     }
 
     private static void RememberText(string path, string text)
@@ -447,8 +604,11 @@ internal sealed partial class HomeLibrary
         if (path.Length == 0) return PlainText(await RequestAnswer(path, instruction, model, "", false));
         if (!archiveMember && new[] { ".rar", ".zip", ".7z" }.Contains(Path.GetExtension(path).ToLowerInvariant()))
             return await AnalyzeArchive(path, instruction, model);
-        status.Text = "Извлекаю текст: " + Path.GetFileName(path);
+        await Checkpoint();
+        Emit("current-file", "Извлекаю текст: " + Path.GetFileName(path));
+        long extractionStart = Environment.TickCount64;
         string text = await ReadDocumentAsync(path, archiveMember);
+        extractMs += Environment.TickCount64 - extractionStart;
         string extraction = "";
         if (text.StartsWith("\u001e", StringComparison.Ordinal))
         {
@@ -462,15 +622,18 @@ internal sealed partial class HomeLibrary
         if (!archiveMember) await Task.Run(() => RememberText(path, text));
         string author = FindAuthor(text);
         string confirmed = archiveMember ? "" : ConfirmedStatus(path);
+        if ((instruction == templates[0] || instruction == templates[2]) &&
+            historicalCards.TryGetValue(FileChecksum(path), out var prior))
+            return extraction + await ReconcileCard(path, text, author, confirmed, model, prior);
         var notes = new List<string>();
         var sections = SplitText(text).ToArray();
         for (int i = 0; i < sections.Length; i++)
         {
-            status.Text = Path.GetFileName(path) + ": часть " + (i + 1) + " из " + sections.Length;
+            Emit("current-file", Path.GetFileName(path) + ": часть " + (i + 1) + " из " + sections.Length);
             await CollectNotes(sections[i], instruction, model, notes);
         }
 
-        status.Text = "Собираю итог: " + Path.GetFileName(path);
+        Emit("current-file", "Собираю итог: " + Path.GetFileName(path));
         while (notes.Count > 4)
         {
             var reduced = new List<string>();
@@ -494,6 +657,7 @@ internal sealed partial class HomeLibrary
             "Статус: полный, черновик, фрагмент или неясно. Фрагмент допустим только при явной помете или обрыве " +
             "в конце исходного файла. Границы частей обработки не являются границами оригинала. " +
             "Отсутствие ISBN или издателя не доказывает неполноту. Основание статуса — одно предложение. " +
+            "В author перечисли всех подтверждённых авторов через точку с запятой. Для составителя, переводчика или редактора укажи роль в скобках после имени. " +
             "Явный автор: " + author + ". Статус, подтверждённый владельцем: " + confirmed;
         var fields = JsonSerializer.Deserialize<Dictionary<string, string>>(await RequestAnswer(path, request, model, evidence, true, 430));
         string statusValue = Field(fields, "status").ToLowerInvariant();
@@ -520,6 +684,47 @@ internal sealed partial class HomeLibrary
             "Статус: " + (confirmed.Length > 0 ? confirmed : statusValue),
             "Основание: " + (confirmed.Length > 0 ? "Полноту подтвердил владелец архива." : reason)
         });
+    }
+
+    private async Task<string> ReconcileCard(string path, string text, string author, string confirmed,
+        string model, Dictionary<string, string[]> prior)
+    {
+        var labels = new Dictionary<string, string> {
+            ["title"] = "Название", ["author"] = "Автор", ["type"] = "Вид",
+            ["year"] = "Год", ["topics"] = "Темы", ["status"] = "Статус"
+        };
+        var lines = new List<string>();
+        var unresolved = new List<string>();
+        string excerpts = text.Substring(0, Math.Min(1300, text.Length)) + "\n[... ]\n" +
+            text.Substring(Math.Max(0, text.Length - 1300));
+        foreach (var pair in labels)
+        {
+            string key = pair.Key;
+            string[] values = prior[key];
+            string value = values.Length == 1 ? values[0] : "";
+            if (key == "author" && author.Length > 0) value = author;
+            else if (key == "status" && confirmed.Length > 0) value = confirmed;
+            else if (values.Length > 1)
+            {
+                string query = "Уточни только поле «" + pair.Value +
+                    "». Допустимые значения из прежних карточек: " + JsonSerializer.Serialize(values) +
+                    ". Верни JSON со строками value и quote. quote — точная цитата из документа. " +
+                    "Для статуса используй явную помету документа. Если данных недостаточно, оставь value пустым.";
+                var answer = JsonSerializer.Deserialize<Dictionary<string, string>>(
+                    await RequestAnswer(path, query, model, excerpts, true, 250));
+                string candidate = Field(answer, "value");
+                string quote = Field(answer, "quote");
+                if (values.Contains(candidate) && quote.Length >= 4 &&
+                    excerpts.Contains(quote, StringComparison.Ordinal) &&
+                    (key == "status" || quote.Contains(candidate, StringComparison.OrdinalIgnoreCase)))
+                    value = candidate;
+                else unresolved.Add(pair.Value);
+            }
+            lines.Add(pair.Value + ": " + value);
+        }
+        lines.Add("Основание: " + (unresolved.Count == 0 ? "Карточки совпадающих файлов сверены по исходному тексту."
+            : "По исходному тексту не удалось подтвердить поля: " + string.Join(", ", unresolved) + "."));
+        return string.Join(Environment.NewLine, lines);
     }
 
     private async Task<string> AnalyzeArchive(string path, string instruction, string model)
@@ -569,7 +774,14 @@ internal sealed partial class HomeLibrary
                 }
                 if (fallback != null) content = await fallback;
                 totalBytes += content.Length;
-                members.Add(name, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content)).ToLowerInvariant());
+                string memberSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content)).ToLowerInvariant();
+                members.Add(name, memberSha);
+                if (documentCards.TryGetValue(memberSha, out string knownCard))
+                {
+                    report.AppendLine(knownCard);
+                    report.AppendLine();
+                    continue;
+                }
                 temp = Path.Combine(work, Guid.NewGuid().ToString("N") + extension);
                 CheckPath(temp, work);
                 Directory.CreateDirectory(work);
@@ -578,8 +790,11 @@ internal sealed partial class HomeLibrary
                     created = true;
                     await file.WriteAsync(content, 0, content.Length);
                 }
-                report.AppendLine(await Analyze(temp, instruction, model, true));
+                string card = await Analyze(temp, instruction, model, true);
+                if (!card.Contains("ОШИБКА:", StringComparison.Ordinal)) documentCards[memberSha] = card;
+                report.AppendLine(card);
             }
+            catch (JobStopped) { throw; }
             catch (OcrUnavailable error)
             {
                 report.AppendLine(error.Message);
@@ -725,6 +940,8 @@ internal sealed partial class HomeLibrary
     {
 
 
+            await Checkpoint();
+            long requestStart = Environment.TickCount64;
             var requestData = new
             {
                 model, stream = false, keep_alive = "5m", think = false,
@@ -746,6 +963,7 @@ internal sealed partial class HomeLibrary
                 if (!response.IsSuccessStatusCode)
                     throw new InvalidOperationException("Ошибка Ollama (" + (int)response.StatusCode + "): " + body);
                 using var answer = JsonDocument.Parse(body);
+                RecordRequest(answer.RootElement, requestStart);
                 string content = answer.RootElement.GetProperty("message").GetProperty("content").GetString();
                 if (string.IsNullOrWhiteSpace(content))
                     throw new InvalidOperationException("Модель вернула пустой ответ.");

@@ -53,3 +53,5 @@ h1, h2 { font-size: 1.25rem; margin-block: .25rem .5rem; }
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+#result { min-height: 10em; border: 1px solid; padding: 0.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }

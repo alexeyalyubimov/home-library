@@ -236,8 +236,6 @@ Function HlSyncDesktopShortcut
     Return
   ${EndIf}
 
-  !insertmacro IsShortcutTarget "$HlDesktopLink" "$INSTDIR\${MAINBINARYNAME}.exe"
-  Pop $ShortcutTargetMatches
   !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
   ${If} $0 P<> 0
     ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
@@ -245,6 +243,14 @@ Function HlSyncDesktopShortcut
       Push "$HlDesktopLink"
       ${IPersistFile::Load} $1 '(s,${STGM_READWRITE}).r4'
       ${If} $4 = 0
+        StrCpy $2 ""
+        StrCpy $3 ""
+        System::Call '$0->3(w .r2, i ${NSIS_MAX_STRLEN}, p 0, i ${SLGP_RAWPATH}) i.r4'
+        StrCpy $ShortcutTargetMatches 0
+        ${If} $4 = 0
+        ${AndIf} $2 == "$INSTDIR\${MAINBINARYNAME}.exe"
+          StrCpy $ShortcutTargetMatches 1
+        ${EndIf}
         System::Call '$0->6(w .r3, i ${NSIS_MAX_STRLEN}) i.r4'
         ${If} $ShortcutTargetMatches != 1
         ${OrIf} $3 != "${PRODUCTNAME} ${VERSION}"

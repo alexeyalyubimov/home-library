@@ -66,6 +66,8 @@ async fn pick_path(app: AppHandle, mode: String, directory: PathBuf) -> Result<O
             "workspace-target" => picker.set_title("Выберите или создайте пустую рабочую папку HL").blocking_pick_folder(),
             "save" => picker.set_title("Сохранить результат")
                 .set_file_name("hl-result.txt").add_filter("Текст", &["txt"]).blocking_save_file(),
+            "save-csv" => picker.set_title("Выгрузить историю")
+                .set_file_name("hl-history.csv").add_filter("CSV", &["csv"]).blocking_save_file(),
             _ => return Err("Неизвестный тип диалога.".into()),
         };
         #[cfg(windows)]
@@ -171,34 +173,35 @@ async fn install_update(app: AppHandle, version: String) -> Result<(), String> {
 }
 
 fn main_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let file = SubmenuBuilder::new(app, "&Файл")
-        .text("open-file", "Открыть &файл…")
-        .text("open-folder", "Открыть &папку…");
+    let label = |text: &str| if cfg!(target_os = "macos") { text.replace('&', "") } else { text.to_owned() };
+    let file = SubmenuBuilder::new(app, label("&Файл"))
+        .text("open-file", label("Открыть &файл…"))
+        .text("open-folder", label("Открыть &папку…"));
     #[cfg(windows)]
     let file = file.separator()
-        .text("create-workspace", "&Создать рабочую папку…")
-        .text("attach-workspace", "П&одключить существующую рабочую папку…")
-        .text("migrate-workspace", "П&еренести библиотеку версии 1.0.0…");
+        .text("create-workspace", label("&Создать рабочую папку…"))
+        .text("attach-workspace", label("П&одключить существующую рабочую папку…"))
+        .text("migrate-workspace", label("П&еренести библиотеку версии 1.0.0…"));
     let file = file
         .separator()
-        .text("close-app", "&Закрыть программу")
+        .text("close-app", label("&Закрыть программу"))
         .build()?;
-    let edit = SubmenuBuilder::new(app, "&Правка")
-        .cut_with_text("&Вырезать")
-        .copy_with_text("&Копировать")
-        .paste_with_text("В&ставить")
+    let edit = SubmenuBuilder::new(app, label("&Правка"))
+        .cut_with_text(label("&Вырезать"))
+        .copy_with_text(label("&Копировать"))
+        .paste_with_text(label("В&ставить"))
         .separator()
-        .select_all_with_text("Выделить &всё")
+        .select_all_with_text(label("Выделить &всё"))
         .build()?;
-    let settings = SubmenuBuilder::new(app, "&Настройки")
-        .text("choose-model", "Выбрать &модель…")
-        .text("check-ollama", "Н&айти модели Ollama")
-        .text("model-catalog", "&Загрузить модель…")
-        .text("library-settings", "&Папка библиотеки…")
-        .text("other-settings", "&Звуки и OCR…")
+    let settings = SubmenuBuilder::new(app, label("&Настройки"))
+        .text("choose-model", label("Выбрать &модель…"))
+        .text("check-ollama", label("Н&айти модели Ollama"))
+        .text("model-catalog", label("&Загрузить модель…"))
+        .text("library-settings", label("&Папка библиотеки…"))
+        .text("other-settings", label("&Звуки и OCR…"))
         .build()?;
-    let help = SubmenuBuilder::new(app, "&Справка")
-        .text("check-updates", "Проверить &обновления…")
+    let help = SubmenuBuilder::new(app, label("&Справка"))
+        .text("check-updates", label("Проверить &обновления…"))
         .build()?;
     let menu = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
@@ -211,6 +214,16 @@ fn main_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 fn main() {
     tauri::Builder::default()
         .menu(main_menu)
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            {
+                app.set_activation_policy(tauri::ActivationPolicy::Regular);
+                app.set_menu(main_menu(app.handle())?)?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = app;
+            Ok(())
+        })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "close-app" => {
                 if let Some(window) = app.get_webview_window("main") {

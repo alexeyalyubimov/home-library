@@ -44,6 +44,8 @@ def write_json(path, value):
 
 def open_workspace():
     for folder in DIRECTORIES:
+        if folder == core.REPORTS and core.within(core.LEGACY_REPORTS, ROOT).is_dir():
+            continue
         if not core.within(folder, ROOT).is_dir():
             raise ValueError(f"В рабочей папке отсутствует раздел «{folder.name}».")
     if not core.within(MARKER, ROOT).is_file() or not core.within(DATABASE, ROOT).is_file():
@@ -108,7 +110,7 @@ def migrate(stage, library, data):
     with closing(connect(staged(DATABASE))) as db, db:
         fields = {"documents": ("folder",), "files": ("path", "source"),
                   "decisions": ("target",), "match_index": ("path",),
-                  "tracked_files": ("path",), "file_companions": ("path",),
+                  "tracked_files": ("path",), "file_companions": ("path",), "author_cards": ("path",),
                   "decision_history": ("previous", "target")}
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         for table, columns in fields.items():

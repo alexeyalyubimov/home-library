@@ -2,6 +2,9 @@ name: Build macOS Intel
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - 'build/macos-intel-*'
 
 permissions:
   contents: read
@@ -45,3 +48,11 @@ jobs:
           lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-python/hl-python"
           HL_TEST_HELPER="./$app/Contents/Resources/engine/hl-python/hl-python" python -B tests/ocr_unavailable.py
 
+      - name: Save Intel application
+        run: |
+          app='src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Home Library.app'
+          ditto -c -k --sequesterRsrc --keepParent "$app" home-library-macos-intel.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: home-library-macos-intel
+          path: home-library-macos-intel.zip
