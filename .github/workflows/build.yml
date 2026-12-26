@@ -7,6 +7,10 @@ on:
         description: Build signed update artifacts and attach them to a draft release
         type: boolean
         default: false
+      local_windows:
+        description: Use an already verified Windows installer uploaded to the release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,15 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            bundle: nsis
-          - os: ubuntu-24.04
-            bundle: deb,appimage
-          - os: macos-15
-            bundle: app
-          - os: macos-15-intel
-            bundle: app
+        include: ${{ fromJSON(inputs.local_windows && '[{"os":"ubuntu-24.04","bundle":"deb,appimage"},{"os":"macos-15","bundle":"app"},{"os":"macos-15-intel","bundle":"app"}]' || '[{"os":"windows-latest","bundle":"nsis"},{"os":"ubuntu-24.04","bundle":"deb,appimage"},{"os":"macos-15","bundle":"app"},{"os":"macos-15-intel","bundle":"app"}]') }}
     permissions:
       contents: write
     runs-on: ${{ matrix.os }}
@@ -86,9 +82,9 @@ jobs:
           else
             app="$(find src-tauri/target -type d -name 'Home Library.app' -print -quit)"
             test -n "$app"
-            lipo -verify_arch x86_64 "$app/Contents/MacOS/home-library"
-            lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-engine"
-            lipo -verify_arch x86_64 "$app/Contents/Resources/engine/hl-python/hl-python"
+            lipo "$app/Contents/MacOS/home-library" -verify_arch x86_64
+            lipo "$app/Contents/Resources/engine/hl-engine" -verify_arch x86_64
+            lipo "$app/Contents/Resources/engine/hl-python/hl-python" -verify_arch x86_64
           fi
       - uses: actions/upload-artifact@v4
         with:
